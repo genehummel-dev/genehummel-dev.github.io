@@ -77,6 +77,9 @@ textarea{min-height:80px;resize:vertical}
 .pad{position:fixed;inset:0;z-index:40;background:rgba(10,20,25,.6);display:flex;align-items:center;justify-content:center;padding:12px}
 .padin{background:#fff;border-radius:14px;padding:14px;width:100%;max-width:680px}
 .pad canvas{width:100%;height:230px;border:2px dashed #b8c4c9;border-radius:10px;touch-action:none;background:#fff;display:block;margin:8px 0}
+.ph{display:flex;align-items:center;justify-content:center;aspect-ratio:4/3;background:#dfe7ea;color:var(--mute);font-size:13px}
+#syncPill{font-size:13px;white-space:nowrap}#syncPill.bad{background:#b33a2b}#syncPill.ok{background:rgba(255,255,255,.12)}
+.synccard{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .warn{background:#fff6e5;border:1px solid #f0d49a;border-radius:10px;padding:10px;font-size:14px;margin:8px 0}
 </style>
 </head>
@@ -170,16 +173,21 @@ const ls={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k
 /* ---------- storage (IndexedDB, with in-memory fallback) ---------- */
 const DB={db:null,mem:null,
   open(){return new Promise(res=>{
-    try{const r=indexedDB.open('project-genie',1);
-      r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('projects',{keyPath:'id'});d.createObjectStore('items',{keyPath:'id'}).createIndex('projectId','projectId')};
-      r.onsuccess=()=>{this.db=r.result;res(true)};r.onerror=()=>{this.mem={projects:new Map(),items:new Map()};res(false)};
-    }catch(e){this.mem={projects:new Map(),items:new Map()};res(false)}
+    const memo=()=>{this.mem={projects:new Map(),items:new Map(),meta:new Map()};res(false)};
+    try{const r=indexedDB.open('project-genie',2);
+      r.onupgradeneeded=()=>{const d=r.result,has=n=>d.objectStoreNames.contains(n);
+        if(!has('projects'))d.createObjectStore('projects',{keyPath:'id'});
+        if(!has('items'))d.createObjectStore('items',{keyPath:'id'}).createIndex('projectId','projectId');
+        if(!has('meta'))d.createObjectStore('meta',{keyPath:'k'})};
+      r.onsuccess=()=>{this.db=r.result;res(true)};r.onerror=memo;
+    }catch(e){memo()}
   })},
   q(r){return new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})},
   st(s,m='readonly'){return this.db.transaction(s,m).objectStore(s)},
   async all(s){return this.mem?[...this.mem[s].values()]:this.q(this.st(s).getAll())},
   async items(pid){return this.mem?[...this.mem.items.values()].filter(i=>i.projectId===pid):this.q(this.st('items').index('projectId').getAll(pid))},
-  async put(s,v){if(this.mem){this.mem[s].set(v.id,v);return}return this.q(this.st(s,'readwrite').put(v))},
+  async get(s,id){return this.mem?this.mem[s].get(id):this.q(this.st(s).get(id))},
+  async put(s,v){if(this.mem){this.mem[s].set(v.id??v.k,v);return}return this.q(this.st(s,'readwrite').put(v))},
   async del(s,id){if(this.mem){this.mem[s].delete(id);return}return this.q(this.st(s,'readwrite').delete(id))},
 };
 
@@ -231,14 +239,14 @@ function writePad(el,onChange){
 /* ---------- state ---------- */
 const S={projects:[],p:null,items:[],filter:'all',folder:null,tag:'',urls:new Map(),installEvt:null,counts:{}};
 const folderOf=it=>S.p.folders.find(f=>f.id===it.folderId);
-const urlFor=it=>{if(!S.urls.has(it.id))S.urls.set(it.id,URL.createObjectURL(it.blob));return S.urls.get(it.id)};
+const urlFor=it=>{if(!it.blob)return'';if(!S.urls.has(it.id))S.urls.set(it.id,URL.createObjectURL(it.blob));return S.urls.get(it.id)};
 function dropUrls(){for(const u of S.urls.values())URL.revokeObjectURL(u);S.urls.clear()}
 function sortItems(list){const ord=new Map(S.p.folders.map((f,i)=>[f.id,i]));return list.slice().sort((a,b)=>(ord.get(a.folderId)??99)-(ord.get(b.folderId)??99)||a.seq-b.seq||a.takenAt-b.takenAt)}
 function names(){return uniqueNames(sortItems(S.items),S.p)}
 function nextSeq(fid){return S.items.filter(i=>i.folderId===fid).reduce((m,i)=>Math.max(m,i.seq||0),0)+1}
 function toast(m,ms=2200){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),ms)}
 function openModal(html){$('#sheet').innerHTML=html;$('#modal').classList.remove('hidden');$('#sheet').scrollTop=0}
-function closeModal(){$('#modal').classList.add('hidden');$('#sheet').innerHTML=''}
+function closeModal(){$('#modal').classList.add('hidden');$('#sheet').innerHTML='';if(typeof uiDirty!=='undefined'&&uiDirty)setTimeout(refreshUI,50)}
 $('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal()});
 
 /* ---------- top bar ---------- */
@@ -246,14 +254,15 @@ function topbar(){
   const tb=$('#topbar');
   if(!S.p){
     tb.innerHTML=`<h1>Project Genie<small>Photo &amp; video capture for any project</small></h1>
-      ${S.installEvt?'<button class="tb gold" id="bInstall">Install</button>':''}`;
+      ${pillHtml()}${S.installEvt?'<button class="tb gold" id="bInstall">Install</button>':''}`;
     const bi=$('#bInstall');if(bi)bi.onclick=async()=>{S.installEvt.prompt();await S.installEvt.userChoice;S.installEvt=null;topbar()};
   }else{
     tb.innerHTML=`<button class="tb" id="bBack" aria-label="Back">&#8592;</button>
       <h1>${esc(S.p.name)}<small>${esc([S.p.site,S.p.audit].filter(Boolean).join(' · ')||'Project')}</small></h1>
-      <button class="tb" id="bSet">Settings</button><button class="tb gold" id="bExp">Export</button>`;
+      ${pillHtml()}<button class="tb" id="bSet">Settings</button><button class="tb gold" id="bExp">Export</button>`;
     $('#bBack').onclick=goHome;$('#bSet').onclick=projectSettings;$('#bExp').onclick=exportDialog;
   }
+  const sp=$('#syncPill');if(sp)sp.onclick=pillClick;
 }
 
 /* ---------- home ---------- */
@@ -266,10 +275,12 @@ async function renderHome(){
   let est='';try{if(navigator.storage&&navigator.storage.estimate){const e=await navigator.storage.estimate();est=`Storage used: ${fmtSize(e.usage||0)} of ~${fmtSize(e.quota||0)} available`}}catch(e){}
   $('#app').innerHTML=`
     <div class="row" style="margin-bottom:12px"><button class="btn pri" id="bNew">+ New project</button><span class="grow"></span><span class="muted">${esc(est)}</span></div>
+    ${syncCardHtml()}
     ${DB.mem?'<div class="warn">This browser blocked on-device storage, so photos will be lost when the page closes. Open Project Genie from its installed app or a normal browser tab.</div>':''}
-    ${S.projects.length?`<div class="cards">${S.projects.map(p=>{const c=S.counts[p.id]||{n:0,b:0};return`<button class="pcard" data-p="${p.id}"><b>${esc(p.name)}</b><span class="muted">${esc([p.client,p.site,p.audit].filter(Boolean).join(' · ')||'&nbsp;')}</span><br><span class="muted">${c.n} item${c.n===1?'':'s'} · ${fmtSize(c.b)} · ${p.folders.length} folder${p.folders.length===1?'':'s'}</span></button>`}).join('')}</div>`
+    ${S.projects.length?`<div class="cards">${S.projects.map(p=>{const c=S.counts[p.id]||{n:0,b:0};return`<button class="pcard" data-p="${p.id}"><b>${esc(p.name)}</b><span class="muted">${esc([p.client,p.site,p.audit].filter(Boolean).join(' · '))||'&nbsp;'}</span><br><span class="muted">${c.n} item${c.n===1?'':'s'} · ${fmtSize(c.b)} · ${p.folders.length} folder${p.folders.length===1?'':'s'}</span></button>`}).join('')}</div>`
     :`<div class="empty"><p style="font-size:18px">No projects yet.</p><p>Create a project for each job, audit, trip or anything else. Photos and videos you take are filed into its folders and named automatically.</p></div>`}`;
   $('#bNew').onclick=()=>projectSettings(true);
+  const sb=$('#bSync');if(sb)sb.onclick=syncSettings;
   document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>openProject(b.dataset.p));
 }
 
@@ -289,7 +300,7 @@ function renderProject(){
       ${p.folders.map(f=>`<button class="chip ${S.filter===f.id?'on':''}" data-f="${f.id}">${esc(f.name)}<span class="n">${cnt(f.id)}</span></button>`).join('')}
       <button class="chip" id="bAddF">+ Folder</button></div>
     ${shown.length?`<div class="grid">${shown.map(it=>`<button class="tile" data-i="${it.id}">
-        ${it.type==='video'?`<video src="${urlFor(it)}#t=0.1" muted preload="metadata" playsinline></video><span class="badge">VIDEO</span>`:`<img loading="lazy" src="${urlFor(it)}" alt="">`}
+        ${!it.blob?`<div class="ph">☁ downloading…</div>`:it.type==='video'?`<video src="${urlFor(it)}#t=0.1" muted preload="metadata" playsinline></video><span class="badge">VIDEO</span>`:`<img loading="lazy" src="${urlFor(it)}" alt="">`}
         ${it.note?'<span class="nt">note</span>':''}<span class="nm">${esc(nm.get(it.id))}</span></button>`).join('')}</div>`
       :`<div class="empty">No photos here yet. Choose a folder and tag below, then tap <b>Photo</b> or <b>Video</b>.</div>`}`;
   document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{S.filter=b.dataset.f;if(S.filter!=='all'){S.folder=S.filter;rememberSticky()}renderProject()});
@@ -322,7 +333,7 @@ async function addFiles(files,source){
   for(const f of files){
     const type=(f.type||'').startsWith('video')||/\.(mp4|mov|webm|3gp|m4v)$/i.test(f.name||'')?'video':'photo';
     const it={id:uid(),projectId:p.id,folderId:fid,type,mime:f.type||'',ext:extOf(f),blob:new Blob([f],{type:f.type||''}),tag:S.tag,note:'',
-      takenAt:source==='import'?(f.lastModified||Date.now()):Date.now(),lat:null,lon:null,acc:null,seq:nextSeq(fid),customName:'',size:f.size,origName:f.name||''};
+      takenAt:source==='import'?(f.lastModified||Date.now()):Date.now(),lat:null,lon:null,acc:null,seq:nextSeq(fid),customName:'',size:f.size,origName:f.name||'',updated:Date.now(),dirty:true};
     try{await DB.put('items',it)}catch(e){alert('Could not save this file. The device may be out of storage.\n\n'+e);return}
     S.items.push(it);added.push(it);
   }
@@ -330,7 +341,8 @@ async function addFiles(files,source){
   if(S.filter!=='all'&&S.filter!==fid)S.filter=fid;
   renderProject();
   toast(added.length===1?`Saved as ${names().get(added[0].id)}`:`${added.length} files added`);
-  if(p.gps!==false&&source!=='import'){getGPS().then(g=>{if(!g)return;for(const it of added){Object.assign(it,g);DB.put('items',it)}})}
+  if(p.gps!==false&&source!=='import'){getGPS().then(async g=>{if(!g)return;for(const it of added){Object.assign(it,g,{updated:Date.now(),dirty:true});await DB.put('items',it)}scheduleSync()})}
+  scheduleSync();
   if(p.promptNote!==false&&source!=='import'&&added.length===1)editItem(added[0].id,true);
 }
 $('#inPhoto').onchange=e=>addFiles([...e.target.files],'camera');
@@ -342,7 +354,7 @@ function editItem(id,quick){
   const it=S.items.find(i=>i.id===id);if(!it)return;const p=S.p;
   const gps=it.lat!=null?`<a href="https://maps.google.com/?q=${it.lat},${it.lon}" target="_blank" rel="noopener">${it.lat}, ${it.lon}</a> (±${it.acc??'?'} m)`:'no GPS';
   openModal(`<h2>${quick?'Add details':'Edit item'}</h2>
-    ${it.type==='video'?`<video class="preview" src="${urlFor(it)}" controls playsinline></video>`:`<img class="preview" src="${urlFor(it)}" alt="">`}
+    ${!it.blob?`<div class="ph" style="border-radius:10px">☁ Still downloading from Google Drive…</div>`:it.type==='video'?`<video class="preview" src="${urlFor(it)}" controls playsinline></video>`:`<img class="preview" src="${urlFor(it)}" alt="">`}
     <label class="f"><b>File name</b> – speak 🎤, write ✍️ or type. Leave blank to use the automatic pattern.</label>
     <div class="iw"><input id="eCustom" value="${esc(it.customName)}" placeholder="${esc(baseName({...it,customName:''},p))}" autocomplete="off">${tools('eCustom')}</div>
     <div class="namebox" id="eName"></div>
@@ -355,9 +367,11 @@ function editItem(id,quick){
   const upd=()=>{const d=draft();$('#eName').textContent=baseName(d,p)+'.'+d.ext};upd();
   ['eFolder','eTag','eNote','eCustom'].forEach(k=>{$('#'+k).addEventListener('input',upd);$('#'+k).addEventListener('change',upd)});
   wireTools(upd);
-  $('#eSave').onclick=async()=>{Object.assign(it,draft());await DB.put('items',it);p.updated=Date.now();DB.put('projects',p);closeModal();renderProject()};
-  $('#eDl').onclick=()=>{Object.assign(it,draft());DB.put('items',it);download(it.blob,names().get(it.id))};
-  $('#eDel').onclick=async()=>{if(!confirm('Delete this item from the project? This cannot be undone.'))return;await DB.del('items',it.id);S.items=S.items.filter(i=>i.id!==it.id);closeModal();renderProject()};
+  const commit=async()=>{const d=draft(),ch=['folderId','tag','note','customName'].some(k=>d[k]!==it[k]);Object.assign(it,d);if(ch){it.updated=Date.now();it.dirty=true}await DB.put('items',it);if(ch)scheduleSync()};
+  $('#eSave').onclick=async()=>{await commit();p.updated=Date.now();DB.put('projects',p);closeModal();renderProject()};
+  $('#eDl').onclick=async()=>{if(!it.blob){toast('Still downloading from Google Drive');return}await commit();download(it.blob,names().get(it.id))};
+  $('#eDel').onclick=async()=>{if(!confirm('Delete this item from the project'+(it.driveId?' and from Google Drive (it goes to Drive\'s trash)':'')+'? It will disappear from all your devices.'))return;
+    if(it.driveId)await tombstone(it.driveId);await DB.del('items',it.id);S.items=S.items.filter(i=>i.id!==it.id);closeModal();renderProject();scheduleSync()};
   $('#eCancel').onclick=closeModal;
   if(quick)setTimeout(()=>$('#eCustom').focus(),150);
 }
@@ -365,7 +379,7 @@ function editItem(id,quick){
 /* ---------- folders & project settings ---------- */
 async function addFolderPrompt(){
   const n=clean(prompt('New folder name (e.g. Before, After, Room 1, Exterior):')||'');if(!n)return;
-  const f={id:uid(),name:n};S.p.folders.push(f);S.folder=f.id;S.filter=f.id;S.p.lastFolder=f.id;await DB.put('projects',S.p);renderProject();
+  const f={id:uid(),name:n};S.p.folders.push(f);S.folder=f.id;S.filter=f.id;S.p.lastFolder=f.id;S.p.cfgUpd=Date.now();await DB.put('projects',S.p);renderProject();scheduleSync();
 }
 function projectSettings(isNew){
   isNew=isNew===true;
@@ -398,16 +412,16 @@ function projectSettings(isNew){
   $('#sAddF').onclick=()=>{p.folders.push({id:uid(),name:'New folder'});drawFolders();const ins=document.querySelectorAll('[data-fi]');ins[ins.length-1].select()};
   $('#sCancel').onclick=closeModal;
   $('#sSave').onclick=async()=>{read();if(!p.name){alert('Give the project a name.');return}
-    p.folders=p.folders.map(f=>({...f,name:clean(f.name)||'Folder'}));p.updated=Date.now();await DB.put('projects',p);closeModal();
+    p.folders=p.folders.map(f=>({...f,name:clean(f.name)||'Folder'}));p.updated=p.cfgUpd=Date.now();await DB.put('projects',p);closeModal();scheduleSync();
     if(isNew){S.projects.push(p);openProject(p.id)}else{S.p=p;renderProject()}};
-  const del=$('#sDel');if(del)del.onclick=async()=>{if(!confirm(`Delete "${p.name}" and all ${S.items.length} photos/videos in it from this device? Export first if you need them. This cannot be undone.`))return;
-    for(const i of S.items)await DB.del('items',i.id);await DB.del('projects',p.id);closeModal();goHome()};
+  const del=$('#sDel');if(del)del.onclick=async()=>{if(!confirm(`Delete "${p.name}" and all ${S.items.length} photos/videos in it?`+(p.driveId?' It will be removed from all your devices and moved to Google Drive\'s trash.':' Export first if you need them.')+' This cannot be undone here.'))return;
+    if(p.driveId)await tombstone(p.driveId);for(const i of S.items)await DB.del('items',i.id);await DB.del('projects',p.id);closeModal();goHome();scheduleSync()};
 }
 
 /* ---------- export ---------- */
 function collect(scope){
   const p=S.p,root=finalize(clean(spaceVal(p.name,p.spaces||'-')));
-  const list=sortItems(scope==='all'?S.items:S.items.filter(i=>i.folderId===scope));
+  const list=sortItems(scope==='all'?S.items:S.items.filter(i=>i.folderId===scope)).filter(i=>i.blob);
   const nm=uniqueNames(sortItems(S.items),p);
   return{root,rows:list.map(it=>{const f=folderOf(it),fn=finalize(clean(spaceVal(f?f.name:'Unsorted',p.spaces||'-')));const n=nm.get(it.id);return{it,folder:fn,folderLabel:f?f.name:'Unsorted',name:n,path:`${root}/${fn}/${n}`,rel:`${fn}/${n}`}})};
 }
@@ -431,6 +445,7 @@ function exportDialog(){
   if(!S.items.length){toast('Nothing to export yet.');return}
   const p=S.p,canDir='showDirectoryPicker' in window,canShare=!!(navigator.canShare&&window.File);
   openModal(`<h2>Export</h2>
+    ${S.items.some(i=>!i.blob)?`<div class="warn">${S.items.filter(i=>!i.blob).length} item(s) are still downloading from Google Drive and will be left out. Wait for sync to finish to include them.</div>`:''}
     <label class="f">What to export</label><select id="xScope"><option value="all">Whole project (${S.items.length} items)</option>${p.folders.map(f=>{const n=S.items.filter(i=>i.folderId===f.id).length;return n?`<option value="${f.id}">Folder: ${esc(f.name)} (${n})</option>`:''}).join('')}</select>
     <label class="check"><input type="checkbox" id="xRep" checked> Include photo report (open in a browser and print to PDF)</label>
     <label class="check"><input type="checkbox" id="xCsv" checked> Include spreadsheet index (CSV)</label>
@@ -468,14 +483,224 @@ function exportDialog(){
     try{await navigator.share({files,title:p.name})}catch(e){if(e.name!=='AbortError')alert('Share failed: '+e)}};
 }
 
+/* ---------- Google Drive sync ---------- */
+const GCID='577681451858-p5q16r2f993f8618f4595o3nkf87aaj0.apps.googleusercontent.com';
+const DRIVE='https://www.googleapis.com/drive/v3',UPL='https://www.googleapis.com/upload/drive/v3',FOLDER='application/vnd.google-apps.folder';
+const APP_URL=location.origin+location.pathname.replace(/index\.html$/,'');
+const SYNC={token:null,exp:0,busy:false,again:false,status:'off',msg:'',timer:null,cfg:{k:'sync',enabled:false,wifiOnly:false,rootId:null}};
+try{const t=JSON.parse(ls.get('genie.tok')||'null');if(t){SYNC.token=t.t;SYNC.exp=t.e}}catch(e){}
+const tokenOk=()=>!!SYNC.token&&Date.now()<SYNC.exp;
+const configured=()=>!!GCID&&!GCID.startsWith('__');
+async function loadCfg(){const c=await DB.get('meta','sync');if(c)SYNC.cfg=c;return SYNC.cfg}
+async function saveCfg(){await DB.put('meta',SYNC.cfg)}
+async function tombstone(driveId){const t=(await DB.get('meta','tomb'))||{k:'tomb',list:[]};t.list.push(driveId);await DB.put('meta',t)}
+const STXT={off:'Sync off',ok:'Synced',syncing:'Syncing…',auth:'Tap to reconnect',offline:'Offline – will sync later',wifi:'Waiting for Wi-Fi',error:'Sync problem – tap'};
+const SSHORT={off:'',ok:'✓',syncing:'…',auth:'Sign in',offline:'offline',wifi:'Wi-Fi',error:'!'};
+const pillTxt=st=>'☁ '+(S.p?SSHORT[st]:STXT[st]);
+function setSync(st,msg){SYNC.status=st;SYNC.msg=msg||'';const el=$('#syncPill');if(el){el.textContent=pillTxt(st);el.title=STXT[st];el.className='tb '+(['auth','error'].includes(st)?'bad':'ok')}
+  const c=$('#syncCardTxt');if(c)c.textContent=syncLine()}
+function pillHtml(){return SYNC.cfg.enabled?`<button class="tb ${['auth','error'].includes(SYNC.status)?'bad':'ok'}" id="syncPill" title="${STXT[SYNC.status]}">${pillTxt(SYNC.status)}</button>`:''}
+function syncLine(){return SYNC.cfg.enabled?`${STXT[SYNC.status]}${SYNC.cfg.email?' · '+SYNC.cfg.email:''}${SYNC.msg?' · '+SYNC.msg:''}`:'Off – photos are only on this device'}
+function syncCardHtml(){return`<div class="synccard"><b>☁ Google Drive sync</b><span class="muted grow" id="syncCardTxt">${esc(syncLine())}</span><button class="btn" id="bSync">${SYNC.cfg.enabled?'Sync settings':'Turn on'}</button></div>`}
+function pillClick(){if(['auth'].includes(SYNC.status)||!tokenOk()){signIn();return}if(SYNC.status==='error'){syncSettings();return}syncNow()}
+function signIn(){
+  if(!configured()){alert('Google Drive sync has not been set up for this copy of the app yet.');return}
+  if(!navigator.onLine){toast('You are offline. Connect to the internet to sign in.');return}
+  const st=Math.random().toString(36).slice(2);ls.set('genie.st',st);
+  const q=new URLSearchParams({client_id:GCID,redirect_uri:APP_URL,response_type:'token',scope:'https://www.googleapis.com/auth/drive.file',include_granted_scopes:'true',state:st});
+  if(SYNC.cfg.email)q.set('login_hint',SYNC.cfg.email);
+  location.href='https://accounts.google.com/o/oauth2/v2/auth?'+q;
+}
+let signInMsg='';
+function readRedirect(){
+  const h=location.hash;if(!/access_token=|error=/.test(h))return;
+  const q=new URLSearchParams(h.slice(1));history.replaceState(null,'',APP_URL);
+  if(q.get('error')){ls.set('genie.authFail',String(Date.now()));signInMsg='Google sign-in was cancelled.';return}
+  if(q.get('state')!==ls.get('genie.st'))return;
+  SYNC.token=q.get('access_token');SYNC.exp=Date.now()+(+q.get('expires_in')-120)*1000;ls.set('genie.tok',JSON.stringify({t:SYNC.token,e:SYNC.exp}));ls.set('genie.authFail','');
+}
+async function gapi(method,url,body){
+  const isJson=body!==undefined&&!(body instanceof Blob)&&typeof body!=='string';
+  const r=await fetch(url.startsWith('http')?url:DRIVE+url,{method,headers:{Authorization:'Bearer '+SYNC.token,...(isJson?{'Content-Type':'application/json'}:{})},body:isJson?JSON.stringify(body):body});
+  if(r.status===401){SYNC.token=null;SYNC.exp=0;throw Object.assign(new Error('Sign-in expired'),{auth:true})}
+  if(!r.ok)throw new Error(`Drive error ${r.status} ${(await r.text()).slice(0,140)}`);
+  if(r.status===204)return null;
+  return(r.headers.get('content-type')||'').includes('json')?r.json():r;
+}
+async function listAll(q,fields){
+  const out=[];let pt='';
+  do{const r=await gapi('GET',`/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent('nextPageToken,files('+fields+')')}&pageSize=1000&spaces=drive${pt?'&pageToken='+encodeURIComponent(pt):''}`);out.push(...r.files);pt=r.nextPageToken}while(pt);
+  return out;
+}
+const mkFolder=(name,parent,props)=>gapi('POST','/files?fields=id,name',{name,mimeType:FOLDER,parents:parent?[parent]:undefined,appProperties:props});
+async function upload(meta,blob){
+  const ct=blob.type||'application/octet-stream';
+  const r=await fetch(UPL+'/files?uploadType=resumable&fields=id,name,parents',{method:'POST',headers:{Authorization:'Bearer '+SYNC.token,'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':ct,'X-Upload-Content-Length':String(blob.size)},body:JSON.stringify(meta)});
+  if(r.status===401){SYNC.token=null;SYNC.exp=0;throw Object.assign(new Error('Sign-in expired'),{auth:true})}
+  if(!r.ok)throw new Error('Upload failed '+r.status);
+  const u=await fetch(r.headers.get('Location'),{method:'PUT',headers:{'Content-Type':ct},body:blob});
+  if(!u.ok)throw new Error('Upload failed '+u.status);return u.json();
+}
+const putMedia=(id,blob)=>gapi('PATCH',`${UPL}/files/${id}?uploadType=media`,blob);
+function cut(s,max=110){s=String(s??'');const e=new TextEncoder();while(e.encode(s).length>max)s=s.slice(0,-1);return s}
+function iProps(it,patch){const o={g_id:it.id,g_proj:it.projectId,g_fold:it.folderId,g_seq:String(it.seq||0),g_ts:String(it.takenAt),g_upd:String(it.updated||it.takenAt),g_type:it.type,g_ext:it.ext,g_tag:cut(it.tag),g_cn:cut(it.customName),g_lat:it.lat==null?'':String(it.lat),g_lon:it.lon==null?'':String(it.lon),g_acc:it.acc==null?'':String(it.acc)};
+  for(const k in o)if(o[k]===''){if(patch)o[k]=null;else delete o[k]}return o}
+function fromProps(it,f){const a=f.appProperties||{};Object.assign(it,{folderId:a.g_fold,seq:+a.g_seq||0,takenAt:+a.g_ts||it.takenAt||Date.now(),updated:+a.g_upd||0,type:a.g_type||it.type||'photo',ext:a.g_ext||it.ext||'jpg',tag:a.g_tag||'',customName:a.g_cn||'',note:f.description||'',
+  lat:a.g_lat?+a.g_lat:null,lon:a.g_lon?+a.g_lon:null,acc:a.g_acc?+a.g_acc:null,driveId:f.id,driveName:f.name,driveParent:(f.parents||[])[0],mime:f.mimeType,size:+f.size||it.size||0,dirty:false});return it}
+const PCFG=['id','name','client','site','audit','template','spaces','gps','promptNote','folders','cfgUpd'];
+const pickKeys=(o,ks)=>Object.fromEntries(ks.filter(k=>k in o).map(k=>[k,o[k]]));
+const onCell=()=>!!(navigator.connection&&navigator.connection.type==='cellular');
+function scheduleSync(ms=2500){if(!SYNC.cfg.enabled)return;clearTimeout(SYNC.timer);SYNC.timer=setTimeout(()=>syncNow(),ms)}
+async function syncNow(){
+  if(!SYNC.cfg.enabled||!configured())return;
+  if(SYNC.busy){SYNC.again=true;return}
+  if(!navigator.onLine)return setSync('offline');
+  if(SYNC.cfg.wifiOnly&&onCell())return setSync('wifi');
+  if(!tokenOk())return setSync('auth');
+  SYNC.busy=true;setSync('syncing');
+  try{await doSync();setSync('ok')}
+  catch(e){console.error(e);setSync(e.auth?'auth':'error',e.auth?'':e.message)}
+  finally{SYNC.busy=false;if(SYNC.again){SYNC.again=false;scheduleSync(500)}}
+}
+let uiDirty=false;
+async function refreshUI(){
+  if(!$('#modal').classList.contains('hidden')){uiDirty=true;return}uiDirty=false;
+  if(S.p){const p=await DB.get('projects',S.p.id);if(!p){toast('This project was deleted on another device');return goHome()}
+    S.p={...p,lastFolder:S.p.lastFolder,lastTag:S.p.lastTag};S.items=await DB.items(p.id);if(!S.p.folders.some(f=>f.id===S.folder))S.folder=S.p.folders[0].id;renderProject()}
+  else renderHome();
+}
+async function doSync(){
+  const cfg=SYNC.cfg;let changed=false;
+  if(!cfg.email){try{const a=await gapi('GET','/about?fields=user(emailAddress)');cfg.email=a.user.emailAddress;await saveCfg()}catch(e){if(e.auth)throw e}}
+  // root folder
+  let root=cfg.rootId;
+  if(root){try{const f=await gapi('GET',`/files/${root}?fields=id,trashed`);if(f.trashed)root=null}catch(e){if(e.auth)throw e;root=null}}
+  if(!root){const f=await listAll(`appProperties has { key='genie' and value='root' } and trashed=false`,'id');root=f.length?f[0].id:(await mkFolder('Project Genie',null,{genie:'root'})).id;cfg.rootId=root;await saveCfg()}
+  // deletions made on this device
+  const tomb=(await DB.get('meta','tomb'))||{k:'tomb',list:[]};
+  while(tomb.list.length){const id=tomb.list[0];try{await gapi('PATCH',`/files/${id}`,{trashed:true})}catch(e){if(e.auth)throw e}tomb.list.shift();await DB.put('meta',tomb)}
+  // projects
+  const rp=await listAll(`'${root}' in parents and mimeType='${FOLDER}' and trashed=false`,'id,name,appProperties');
+  const remote=new Map();for(const f of rp){const pid=f.appProperties&&f.appProperties.g_pid;if(pid&&!remote.has(pid))remote.set(pid,f)}
+  let local=await DB.all('projects');
+  for(const p of local)if(p.driveId&&!remote.has(p.id)){for(const i of await DB.items(p.id))await DB.del('items',i.id);await DB.del('projects',p.id);changed=true}
+  local=await DB.all('projects');
+  for(const [pid,f] of remote){
+    let p=local.find(x=>x.id===pid);const rupd=+f.appProperties.g_upd||0;
+    if(!p||rupd>(p.cfgUpd||0)){
+      const cf=await listAll(`'${f.id}' in parents and appProperties has { key='g_cfg' and value='${pid}' } and trashed=false`,'id');
+      if(!cf.length)continue;
+      const c=await gapi('GET',`/files/${cf[0].id}?alt=media`);const data=typeof c.json==='function'?await c.json():c;
+      p={...(p||{created:Date.now(),updated:rupd}),...pickKeys(data,PCFG),cfgUpd:rupd,driveId:f.id,cfgFileId:cf[0].id};
+      await DB.put('projects',p);changed=true;
+    }else if(!p.driveId){p.driveId=f.id;await DB.put('projects',p)}
+  }
+  local=await DB.all('projects');
+  for(const p of local){
+    // push project settings if newer or new
+    if(!p.cfgUpd)p.cfgUpd=p.updated||Date.now();
+    const rf=p.driveId&&remote.get(p.id),rupd=rf?+rf.appProperties.g_upd||0:-1;
+    const fname=finalize(clean(spaceVal(p.name,p.spaces||'-')));
+    if(!p.driveId){p.driveId=(await mkFolder(fname,root,{g_pid:p.id,g_upd:String(p.cfgUpd)})).id}
+    if(p.cfgUpd>rupd||!p.cfgFileId){
+      const blob=new Blob([JSON.stringify(pickKeys(p,PCFG),null,1)],{type:'application/json'});
+      if(p.cfgFileId){try{await putMedia(p.cfgFileId,blob)}catch(e){if(e.auth)throw e;p.cfgFileId=null}}
+      if(!p.cfgFileId)p.cfgFileId=(await upload({name:'project-settings.json',parents:[p.driveId],appProperties:{g_cfg:p.id}},blob)).id;
+      await gapi('PATCH',`/files/${p.driveId}?fields=id`,{name:fname,appProperties:{g_pid:p.id,g_upd:String(p.cfgUpd)}});
+    }
+    await DB.put('projects',p);
+    if(await syncItems(p))changed=true;
+  }
+  if(changed)await refreshUI();
+  // download files added on other devices
+  for(const p of await DB.all('projects')){
+    for(const it of await DB.items(p.id)){
+      if(it.blob||!it.driveId)continue;
+      if(SYNC.cfg.wifiOnly&&onCell())return;
+      const r=await gapi('GET',`/files/${it.driveId}?alt=media`);const b=await r.blob();
+      const cur=await DB.get('items',it.id);if(!cur)continue;cur.blob=new Blob([b],{type:cur.mime||b.type});cur.size=b.size;await DB.put('items',cur);
+      if(S.p&&S.p.id===p.id){const li=S.items.find(i=>i.id===it.id);if(li){li.blob=cur.blob;li.size=b.size}uiDirty=true}
+    }
+  }
+  if(uiDirty)await refreshUI();
+}
+async function syncItems(p){
+  let changed=false;
+  // subfolders
+  const subs=await listAll(`'${p.driveId}' in parents and mimeType='${FOLDER}' and trashed=false`,'id,name,appProperties');
+  const fmap={};
+  for(const f of p.folders){
+    const name=finalize(clean(spaceVal(f.name,p.spaces||'-')));
+    let d=subs.find(x=>x.appProperties&&x.appProperties.g_fid===f.id);
+    if(!d)d=await mkFolder(name,p.driveId,{g_fid:f.id});
+    else if(d.name!==name)await gapi('PATCH',`/files/${d.id}?fields=id`,{name});
+    fmap[f.id]=d.id;
+  }
+  // items
+  const rem=await listAll(`appProperties has { key='g_proj' and value='${p.id}' } and trashed=false`,'id,name,description,parents,mimeType,size,appProperties');
+  const rById=new Map();for(const f of rem){const id=f.appProperties&&f.appProperties.g_id;if(id&&!rById.has(id))rById.set(id,f)}
+  const items=await DB.items(p.id);
+  for(const it of items)if(it.driveId&&!rById.has(it.id)){await DB.del('items',it.id);changed=true}
+  for(const [id,f] of rById){
+    let it=items.find(x=>x.id===id);const rupd=+(f.appProperties.g_upd)||0;
+    if(!it){it=fromProps({id,projectId:p.id,blob:null},f);await DB.put('items',it);changed=true}
+    else if(rupd>(it.updated||0)){fromProps(it,f);await DB.put('items',it);changed=true}
+    else if(!it.driveParent){it.driveParent=(f.parents||[])[0];it.driveName=f.name}
+  }
+  const all=await DB.items(p.id);
+  const ord=new Map(p.folders.map((f,i)=>[f.id,i]));
+  all.sort((a,b)=>(ord.get(a.folderId)??99)-(ord.get(b.folderId)??99)||a.seq-b.seq||a.takenAt-b.takenAt);
+  const nm=uniqueNames(all,p);
+  for(const it of all){
+    const name=nm.get(it.id),parent=fmap[it.folderId]||p.driveId;
+    if(!it.driveId){
+      if(!it.blob)continue;
+      const r=await upload({name,parents:[parent],description:it.note||'',modifiedTime:new Date(it.takenAt).toISOString(),appProperties:iProps(it,false)},it.blob);
+      Object.assign(it,{driveId:r.id,driveName:name,driveParent:parent,dirty:false});await DB.put('items',it);
+    }else if(it.dirty||it.driveName!==name||(it.driveParent&&it.driveParent!==parent)){
+      let u=`/files/${it.driveId}?fields=id`;if(it.driveParent&&it.driveParent!==parent)u+=`&addParents=${parent}&removeParents=${it.driveParent}`;
+      await gapi('PATCH',u,{name,description:it.note||'',appProperties:iProps(it,true)});
+      Object.assign(it,{driveName:name,driveParent:parent,dirty:false});await DB.put('items',it);
+    }
+    if(S.p&&S.p.id===p.id){const li=S.items.find(i=>i.id===it.id);if(li)Object.assign(li,{driveId:it.driveId,driveName:it.driveName,driveParent:it.driveParent,dirty:it.dirty})}
+  }
+  return changed;
+}
+function syncSettings(){
+  const c=SYNC.cfg;
+  openModal(`<h2>☁ Google Drive sync</h2>
+    <p>When sync is on, every photo and video is saved to a <b>Project Genie</b> folder in your Google Drive, with its custom name and folders. All your devices signed in to the same Google account show the same projects.</p>
+    ${!configured()?'<div class="warn">Sync has not been set up for this copy of the app yet.</div>':''}
+    <p class="muted">Status: ${esc(syncLine())}</p>
+    ${c.enabled?`<label class="check"><input type="checkbox" id="yWifi" ${c.wifiOnly?'checked':''}> Sync only on Wi-Fi (Android; saves mobile data)</label>
+      <div class="row"><button class="btn pri grow" id="yNow">Sync now</button><button class="btn danger" id="yOff">Turn off sync</button><button class="btn" id="yClose">Close</button></div>
+      <p class="muted">Turning sync off keeps everything on this device and in Drive; it just stops syncing. Photos only appear on Drive's website and in Drive for desktop on your PC, in <b>My Drive → Project Genie</b>.</p>`
+    :`<div class="row"><button class="btn pri grow" id="yOn" ${configured()?'':'disabled'}>Sign in with Google and turn on</button><button class="btn" id="yClose">Close</button></div>
+      <p class="muted">Project Genie can only see the files it creates. It cannot read anything else in your Google Drive.</p>`}`);
+  $('#yClose').onclick=()=>{closeModal();if(uiDirty)refreshUI()};
+  const on=$('#yOn');if(on)on.onclick=async()=>{c.enabled=true;await saveCfg();signIn()};
+  const now=$('#yNow');if(now)now.onclick=()=>{closeModal();if(!tokenOk())signIn();else syncNow()};
+  const off=$('#yOff');if(off)off.onclick=async()=>{c.enabled=false;await saveCfg();SYNC.token=null;ls.set('genie.tok','');setSync('off');closeModal();goHome()};
+  const w=$('#yWifi');if(w)w.onchange=async()=>{c.wifiOnly=w.checked;await saveCfg()};
+}
+window.addEventListener('online',()=>scheduleSync(500));
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')scheduleSync(1500)});
+setInterval(()=>{if(document.visibilityState==='visible')syncNow()},90000);
+
 /* ---------- boot ---------- */
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();S.installEvt=e;if(!S.p)topbar()});
 (async()=>{
+  readRedirect();
   await DB.open();
+  await loadCfg();
+  if(SYNC.cfg.enabled&&configured()&&!tokenOk()&&navigator.onLine&&Date.now()-(+ls.get('genie.authFail')||0)>600000){signIn();return}
+  if(SYNC.cfg.enabled)setSync(tokenOk()?'ok':'auth');
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   try{if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{})}catch(e){}
   await renderHome();
-  const last=ls.get('genie.last');if(last&&S.projects.some(p=>p.id===last))openProject(last);
+  const last=ls.get('genie.last');if(last&&S.projects.some(p=>p.id===last))await openProject(last);
+  if(signInMsg)toast(signInMsg,3500);
+  syncNow();
 })();
 </script>
 </body>
