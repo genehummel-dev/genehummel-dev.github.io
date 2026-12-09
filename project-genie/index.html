@@ -171,20 +171,19 @@ const fmtSize=b=>b<1024?b+' B':b<1048576?(b/1024).toFixed(0)+' KB':b<1073741824?
 const ls={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 
 /* ---------- storage (IndexedDB, with in-memory fallback) ---------- */
-const DB={db:null,mem:null,
-  open(){return new Promise(res=>{
-    const memo=()=>{this.mem={projects:new Map(),items:new Map(),meta:new Map()};res(false)};
-    try{const r=indexedDB.open('project-genie',2);
-      r.onupgradeneeded=()=>{const d=r.result,has=n=>d.objectStoreNames.contains(n);
-        if(!has('projects'))d.createObjectStore('projects',{keyPath:'id'});
-        if(!has('items'))d.createObjectStore('items',{keyPath:'id'}).createIndex('projectId','projectId');
-        if(!has('meta'))d.createObjectStore('meta',{keyPath:'k'})};
-      r.onsuccess=()=>{this.db=r.result;this.db.onversionchange=()=>{this.db.close();location.reload()};res(true)};r.onerror=memo;
-      r.onblocked=()=>{document.getElementById('app').innerHTML='<div class="warn" style="margin-top:20px"><b>Project Genie is updating.</b> Close any other Project Genie windows or tabs, then this page will continue automatically.</div>'};
-    }catch(e){memo()}
-  })},
+const DB={db:null,mdb:null,mem:null,
+  openOne(name,setup){return new Promise((res,rej)=>{const r=indexedDB.open(name,1);r.onupgradeneeded=()=>setup(r.result);
+    r.onsuccess=()=>{const d=r.result;d.onversionchange=()=>d.close();res(d)};r.onerror=()=>rej(r.error);
+    r.onblocked=()=>{document.getElementById('app').innerHTML='<div class="warn" style="margin-top:20px"><b>Project Genie is updating.</b> Close any other Project Genie windows or tabs and it will continue.</div>'}})},
+  async open(){
+    try{
+      this.db=await this.openOne('project-genie',d=>{if(!d.objectStoreNames.contains('projects'))d.createObjectStore('projects',{keyPath:'id'});if(!d.objectStoreNames.contains('items'))d.createObjectStore('items',{keyPath:'id'}).createIndex('projectId','projectId')});
+      this.mdb=await this.openOne('project-genie-sync',d=>{if(!d.objectStoreNames.contains('meta'))d.createObjectStore('meta',{keyPath:'k'})});
+      return true;
+    }catch(e){this.mem={projects:new Map(),items:new Map(),meta:new Map()};return false}
+  },
   q(r){return new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})},
-  st(s,m='readonly'){return this.db.transaction(s,m).objectStore(s)},
+  st(s,m='readonly'){const d=s==='meta'?this.mdb:this.db;return d.transaction(s,m).objectStore(s)},
   async all(s){return this.mem?[...this.mem[s].values()]:this.q(this.st(s).getAll())},
   async items(pid){return this.mem?[...this.mem.items.values()].filter(i=>i.projectId===pid):this.q(this.st('items').index('projectId').getAll(pid))},
   async get(s,id){return this.mem?this.mem[s].get(id):this.q(this.st(s).get(id))},
