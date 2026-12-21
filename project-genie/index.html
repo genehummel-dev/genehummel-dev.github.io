@@ -80,6 +80,10 @@ textarea{min-height:80px;resize:vertical}
 .ph{display:flex;align-items:center;justify-content:center;aspect-ratio:4/3;background:#dfe7ea;color:var(--mute);font-size:13px}
 #syncPill{font-size:13px;white-space:nowrap}#syncPill.bad{background:#b33a2b}#syncPill.ok{background:rgba(255,255,255,.12)}
 .synccard{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.chip.drop,.tile.drop{outline:3px dashed var(--gold);outline-offset:2px;background:#fff6e5;color:var(--ink)}
+#dropov{position:fixed;inset:0;z-index:15;background:rgba(15,59,76,.82);color:#fff;display:none;align-items:center;justify-content:center;text-align:center;font-size:22px;pointer-events:none;padding:20px}
+#dropov.on{display:flex}#dropov b{color:var(--gold)}#dropov small{display:block;font-size:15px;opacity:.85;margin-top:8px}
+.dz-hint{font-size:13px;color:var(--mute);margin:-4px 0 8px}
 .warn{background:#fff6e5;border:1px solid #f0d49a;border-radius:10px;padding:10px;font-size:14px;margin:8px 0}
 </style>
 </head>
@@ -89,6 +93,7 @@ textarea{min-height:80px;resize:vertical}
 <div id="capbar" hidden></div>
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 <div id="toast"></div>
+<div id="dropov"></div>
 <input type="file" id="inPhoto" accept="image/*" capture="environment" hidden>
 <input type="file" id="inVideo" accept="video/*" capture="environment" hidden>
 <input type="file" id="inImport" accept="image/*,video/*" multiple hidden>
@@ -299,13 +304,14 @@ function renderProject(){
     <div class="chips"><button class="chip ${S.filter==='all'?'on':''}" data-f="all">All<span class="n">${S.items.length}</span></button>
       ${p.folders.map(f=>`<button class="chip ${S.filter===f.id?'on':''}" data-f="${f.id}">${esc(f.name)}<span class="n">${cnt(f.id)}</span></button>`).join('')}
       <button class="chip" id="bAddF">+ Folder</button></div>
-    ${shown.length?`<div class="grid">${shown.map(it=>`<button class="tile" data-i="${it.id}">
+    ${canDrag?'<div class="dz-hint">Tip: drag photos, videos or whole folders from your computer onto a folder above (or anywhere here to add them to the selected folder). Drag a photo onto a folder to move it.</div>':''}
+    ${shown.length?`<div class="grid">${shown.map(it=>`<button class="tile" data-i="${it.id}" draggable="true">
         ${!it.blob?`<div class="ph">☁ downloading…</div>`:it.type==='video'?`<video src="${urlFor(it)}#t=0.1" muted preload="metadata" playsinline></video><span class="badge">VIDEO</span>`:`<img loading="lazy" src="${urlFor(it)}" alt="">`}
         ${it.note?'<span class="nt">note</span>':''}<span class="nm">${esc(nm.get(it.id))}</span></button>`).join('')}</div>`
       :`<div class="empty">No photos here yet. Choose a folder and tag below, then tap <b>Photo</b> or <b>Video</b>.</div>`}`;
   document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{S.filter=b.dataset.f;if(S.filter!=='all'){S.folder=S.filter;rememberSticky()}renderProject()});
   $('#bAddF').onclick=addFolderPrompt;
-  document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>editItem(b.dataset.i));
+  document.querySelectorAll('[data-i]').forEach(b=>{b.onclick=()=>editItem(b.dataset.i);b.ondragstart=e=>{e.dataTransfer.setData('text/x-genie-item',b.dataset.i);e.dataTransfer.effectAllowed='move'}});
   renderCapbar();
 }
 function tagList(){return[...new Set(S.items.map(i=>i.tag).filter(Boolean))].sort()}
@@ -327,10 +333,15 @@ let stickyT;function rememberSticky(){clearTimeout(stickyT);stickyT=setTimeout((
 function getGPS(){return new Promise(res=>{if(!navigator.geolocation)return res(null);
   navigator.geolocation.getCurrentPosition(p=>res({lat:+p.coords.latitude.toFixed(6),lon:+p.coords.longitude.toFixed(6),acc:Math.round(p.coords.accuracy)}),()=>res(null),{enableHighAccuracy:true,timeout:10000,maximumAge:60000})})}
 
-async function addFiles(files,source){
+const isMedia=f=>/^(image|video)\//.test(f.type||'')||/\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?|mp4|mov|m4v|webm|3gp|avi|mkv)$/i.test(f.name||'');
+async function addFiles(files,source,folderId){
   if(!files||!files.length||!S.p)return;
-  const p=S.p,fid=S.folder||p.folders[0].id,added=[];
+  const all=files.length;files=files.filter(isMedia);const skipped=all-files.length;
+  if(!files.length){toast(skipped?'Only photos and videos can be added':'Nothing to add');return}
+  const p=S.p,fid=folderId&&p.folders.some(f=>f.id===folderId)?folderId:(S.folder||p.folders[0].id),added=[];
+  let n=0;
   for(const f of files){
+    if(files.length>3)toast(`Adding ${++n} of ${files.length}…`,60000);
     const type=(f.type||'').startsWith('video')||/\.(mp4|mov|webm|3gp|m4v)$/i.test(f.name||'')?'video':'photo';
     const it={id:uid(),projectId:p.id,folderId:fid,type,mime:f.type||'',ext:extOf(f),blob:new Blob([f],{type:f.type||''}),tag:S.tag,note:'',
       takenAt:source==='import'?(f.lastModified||Date.now()):Date.now(),lat:null,lon:null,acc:null,seq:nextSeq(fid),customName:'',size:f.size,origName:f.name||'',updated:Date.now(),dirty:true};
@@ -340,7 +351,8 @@ async function addFiles(files,source){
   p.updated=Date.now();DB.put('projects',p);
   if(S.filter!=='all'&&S.filter!==fid)S.filter=fid;
   renderProject();
-  toast(added.length===1?`Saved as ${names().get(added[0].id)}`:`${added.length} files added`);
+  const fname=(p.folders.find(f=>f.id===fid)||{}).name||'';
+  toast((added.length===1?`Saved as ${names().get(added[0].id)}`:`${added.length} files added to ${fname}`)+(skipped?` (${skipped} non-photo file${skipped>1?'s':''} skipped)`:''),3500);
   if(p.gps!==false&&source!=='import'){getGPS().then(async g=>{if(!g)return;for(const it of added){Object.assign(it,g,{updated:Date.now(),dirty:true});await DB.put('items',it)}scheduleSync()})}
   scheduleSync();
   if(p.promptNote!==false&&source!=='import'&&added.length===1)editItem(added[0].id,true);
@@ -686,6 +698,50 @@ function syncSettings(){
 window.addEventListener('online',()=>scheduleSync(500));
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')scheduleSync(1500)});
 setInterval(()=>{if(document.visibilityState==='visible')syncNow()},90000);
+
+/* ---------- drag & drop from the computer ---------- */
+const canDrag=matchMedia('(pointer:fine)').matches;
+const hasFiles=e=>!!e.dataTransfer&&[...e.dataTransfer.types].includes('Files');
+const isItem=e=>!!e.dataTransfer&&[...e.dataTransfer.types].includes('text/x-genie-item');
+async function entryFiles(entry,out){
+  if(entry.isFile){await new Promise(r=>entry.file(f=>{out.push(f);r()},()=>r()))}
+  else if(entry.isDirectory){const rd=entry.createReader();let batch;
+    do{batch=await new Promise(r=>rd.readEntries(r,()=>r([])));for(const en of batch)await entryFiles(en,out)}while(batch.length)}
+}
+async function droppedFiles(dt){
+  const items=[...(dt.items||[])].filter(i=>i.kind==='file');
+  const entries=items.map(i=>i.webkitGetAsEntry&&i.webkitGetAsEntry()).filter(Boolean);
+  if(entries.length&&entries.length===items.length){const out=[];for(const en of entries)await entryFiles(en,out);return out}
+  return[...(dt.files||[])];
+}
+function folderAt(el){const c=el&&el.closest&&el.closest('[data-f]');return c&&c.dataset.f!=='all'?c.dataset.f:null}
+let dragDepth=0;
+function showOverlay(on,fid){const ov=$('#dropov');if(!on){ov.classList.remove('on');return}
+  const f=S.p&&S.p.folders.find(x=>x.id===(fid||S.folder));
+  ov.innerHTML=S.p?`<div>Drop to add to <b>📁 ${esc(f?f.name:'')}</b><small>Drop onto a folder button at the top to choose a different folder</small></div>`:`<div>Open a project first<small>Then drop photos onto one of its folders</small></div>`;ov.classList.add('on')}
+function clearDropMarks(){document.querySelectorAll('.drop').forEach(x=>x.classList.remove('drop'))}
+window.addEventListener('dragenter',e=>{if(!hasFiles(e))return;e.preventDefault();dragDepth++;if(!$('#modal').classList.contains('hidden'))return;showOverlay(true)});
+window.addEventListener('dragleave',e=>{if(!hasFiles(e))return;dragDepth=Math.max(0,dragDepth-1);if(!dragDepth){showOverlay(false);clearDropMarks()}});
+window.addEventListener('dragover',e=>{
+  if(!hasFiles(e)&&!isItem(e))return;e.preventDefault();
+  const fid=folderAt(e.target);clearDropMarks();
+  if(fid){e.target.closest('[data-f]').classList.add('drop')}
+  if(isItem(e)){e.dataTransfer.dropEffect=fid?'move':'none';return}
+  if(!S.p||!$('#modal').classList.contains('hidden')){e.dataTransfer.dropEffect='none';return}
+  e.dataTransfer.dropEffect='copy';showOverlay(true,fid);
+});
+window.addEventListener('drop',async e=>{
+  if(!hasFiles(e)&&!isItem(e))return;e.preventDefault();dragDepth=0;showOverlay(false);
+  const fid=folderAt(e.target);clearDropMarks();
+  if(isItem(e)){const id=e.dataTransfer.getData('text/x-genie-item'),it=S.items.find(i=>i.id===id);
+    if(!it||!fid||it.folderId===fid)return;it.seq=nextSeq(fid);it.folderId=fid;it.updated=Date.now();it.dirty=true;await DB.put('items',it);
+    toast(`Moved to ${(S.p.folders.find(f=>f.id===fid)||{}).name}`);renderProject();scheduleSync();return}
+  if(!S.p){toast('Open a project first, then drop photos onto one of its folders');return}
+  if(!$('#modal').classList.contains('hidden'))return;
+  const files=await droppedFiles(e.dataTransfer);
+  if(fid){S.folder=fid;S.filter=fid;rememberSticky()}
+  await addFiles(files,'import',fid||S.folder);
+});
 
 /* ---------- boot ---------- */
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();S.installEvt=e;if(!S.p)topbar()});
