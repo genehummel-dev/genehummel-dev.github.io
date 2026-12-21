@@ -367,6 +367,7 @@ function editItem(id,quick){
   const gps=it.lat!=null?`<a href="https://maps.google.com/?q=${it.lat},${it.lon}" target="_blank" rel="noopener">${it.lat}, ${it.lon}</a> (±${it.acc??'?'} m)`:'no GPS';
   openModal(`<h2>${quick?'Add details':'Edit item'}</h2>
     ${!it.blob?`<div class="ph" style="border-radius:10px">☁ Still downloading from Google Drive…</div>`:it.type==='video'?`<video class="preview" src="${urlFor(it)}" controls playsinline></video>`:`<img class="preview" src="${urlFor(it)}" alt="">`}
+    ${it.blob?`<div class="row" style="margin-top:8px"><button class="btn" id="eRotL">⟲ Rotate left</button><button class="btn" id="eRotR">⟳ Rotate right</button><span class="muted" id="eRotMsg"></span></div>`:''}
     <label class="f"><b>File name</b> – speak 🎤, write ✍️ or type. Leave blank to use the automatic pattern.</label>
     <div class="iw"><input id="eCustom" value="${esc(it.customName)}" placeholder="${esc(baseName({...it,customName:''},p))}" autocomplete="off">${tools('eCustom')}</div>
     <div class="namebox" id="eName"></div>
@@ -379,6 +380,10 @@ function editItem(id,quick){
   const upd=()=>{const d=draft();$('#eName').textContent=baseName(d,p)+'.'+d.ext};upd();
   ['eFolder','eTag','eNote','eCustom'].forEach(k=>{$('#'+k).addEventListener('input',upd);$('#'+k).addEventListener('change',upd)});
   wireTools(upd);
+  const rot=async deg=>{const bl=$('#eRotL'),br=$('#eRotR');bl.disabled=br.disabled=true;$('#eRotMsg').textContent='Rotating…';
+    try{await rotateItem(it,deg);const pv=$('#sheet .preview');if(pv)pv.src=urlFor(it);upd();$('#eRotMsg').textContent='Saved';uiDirty=true}
+    catch(e){$('#eRotMsg').textContent='';alert(e.message)}finally{bl.disabled=br.disabled=false}};
+  if($('#eRotL')){$('#eRotL').onclick=()=>rot(-90);$('#eRotR').onclick=()=>rot(90)}
   const commit=async()=>{const d=draft(),ch=['folderId','tag','note','customName'].some(k=>d[k]!==it[k]);Object.assign(it,d);if(ch){it.updated=Date.now();it.dirty=true}await DB.put('items',it);if(ch)scheduleSync()};
   $('#eSave').onclick=async()=>{await commit();p.updated=Date.now();DB.put('projects',p);closeModal();renderProject()};
   $('#eDl').onclick=async()=>{if(!it.blob){toast('Still downloading from Google Drive');return}await commit();download(it.blob,names().get(it.id))};
@@ -555,10 +560,10 @@ async function upload(meta,blob){
 }
 const putMedia=(id,blob)=>gapi('PATCH',`${UPL}/files/${id}?uploadType=media`,blob);
 function cut(s,max=110){s=String(s??'');const e=new TextEncoder();while(e.encode(s).length>max)s=s.slice(0,-1);return s}
-function iProps(it,patch){const o={g_id:it.id,g_proj:it.projectId,g_fold:it.folderId,g_seq:String(it.seq||0),g_ts:String(it.takenAt),g_upd:String(it.updated||it.takenAt),g_type:it.type,g_ext:it.ext,g_tag:cut(it.tag),g_cn:cut(it.customName),g_lat:it.lat==null?'':String(it.lat),g_lon:it.lon==null?'':String(it.lon),g_acc:it.acc==null?'':String(it.acc)};
+function iProps(it,patch){const o={g_id:it.id,g_proj:it.projectId,g_fold:it.folderId,g_seq:String(it.seq||0),g_ts:String(it.takenAt),g_upd:String(it.updated||it.takenAt),g_type:it.type,g_ext:it.ext,g_tag:cut(it.tag),g_cn:cut(it.customName),g_lat:it.lat==null?'':String(it.lat),g_lon:it.lon==null?'':String(it.lon),g_acc:it.acc==null?'':String(it.acc),g_ver:it.ver?String(it.ver):''};
   for(const k in o)if(o[k]===''){if(patch)o[k]=null;else delete o[k]}return o}
-function fromProps(it,f){const a=f.appProperties||{};Object.assign(it,{folderId:a.g_fold,seq:+a.g_seq||0,takenAt:+a.g_ts||it.takenAt||Date.now(),updated:+a.g_upd||0,type:a.g_type||it.type||'photo',ext:a.g_ext||it.ext||'jpg',tag:a.g_tag||'',customName:a.g_cn||'',note:f.description||'',
-  lat:a.g_lat?+a.g_lat:null,lon:a.g_lon?+a.g_lon:null,acc:a.g_acc?+a.g_acc:null,driveId:f.id,driveName:f.name,driveParent:(f.parents||[])[0],mime:f.mimeType,size:+f.size||it.size||0,dirty:false});return it}
+function fromProps(it,f){const a=f.appProperties||{};const rv=+a.g_ver||0;if(rv!==(it.ver||0)){it.blob=null;it.ver=rv}Object.assign(it,{folderId:a.g_fold,seq:+a.g_seq||0,takenAt:+a.g_ts||it.takenAt||Date.now(),updated:+a.g_upd||0,type:a.g_type||it.type||'photo',ext:a.g_ext||it.ext||'jpg',tag:a.g_tag||'',customName:a.g_cn||'',note:f.description||'',
+  lat:a.g_lat?+a.g_lat:null,lon:a.g_lon?+a.g_lon:null,acc:a.g_acc?+a.g_acc:null,driveId:f.id,driveName:f.name,driveParent:(f.parents||[])[0],mime:f.mimeType,size:+f.size||it.size||0,dirty:false,contentDirty:false});return it}
 const PCFG=['id','name','client','site','audit','template','spaces','gps','promptNote','folders','cfgUpd'];
 const pickKeys=(o,ks)=>Object.fromEntries(ks.filter(k=>k in o).map(k=>[k,o[k]]));
 const onCell=()=>!!(navigator.connection&&navigator.connection.type==='cellular');
@@ -669,12 +674,13 @@ async function syncItems(p){
       if(!it.blob)continue;
       const r=await upload({name,parents:[parent],description:it.note||'',modifiedTime:new Date(it.takenAt).toISOString(),appProperties:iProps(it,false)},it.blob);
       Object.assign(it,{driveId:r.id,driveName:name,driveParent:parent,dirty:false});await DB.put('items',it);
-    }else if(it.dirty||it.driveName!==name||(it.driveParent&&it.driveParent!==parent)){
+    }else if(it.dirty||it.contentDirty||it.driveName!==name||(it.driveParent&&it.driveParent!==parent)){
+      if(it.contentDirty&&it.blob){await putMedia(it.driveId,it.blob);it.contentDirty=false}
       let u=`/files/${it.driveId}?fields=id`;if(it.driveParent&&it.driveParent!==parent)u+=`&addParents=${parent}&removeParents=${it.driveParent}`;
       await gapi('PATCH',u,{name,description:it.note||'',appProperties:iProps(it,true)});
-      Object.assign(it,{driveName:name,driveParent:parent,dirty:false});await DB.put('items',it);
+      Object.assign(it,{driveName:name,driveParent:parent,dirty:false,contentDirty:false});await DB.put('items',it);
     }
-    if(S.p&&S.p.id===p.id){const li=S.items.find(i=>i.id===it.id);if(li)Object.assign(li,{driveId:it.driveId,driveName:it.driveName,driveParent:it.driveParent,dirty:it.dirty})}
+    if(S.p&&S.p.id===p.id){const li=S.items.find(i=>i.id===it.id);if(li)Object.assign(li,{driveId:it.driveId,driveName:it.driveName,driveParent:it.driveParent,dirty:it.dirty,contentDirty:it.contentDirty})}
   }
   return changed;
 }
@@ -698,6 +704,45 @@ function syncSettings(){
 window.addEventListener('online',()=>scheduleSync(500));
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')scheduleSync(1500)});
 setInterval(()=>{if(document.visibilityState==='visible')syncNow()},90000);
+
+/* ---------- rotation ---------- */
+async function rotateImage(blob,deg){
+  let bmp;try{bmp=await createImageBitmap(blob)}catch(e){throw new Error('This photo format can\'t be rotated in the browser (for example HEIC). Convert it to JPG first.')}
+  const sw=deg%180!==0,c=document.createElement('canvas');c.width=sw?bmp.height:bmp.width;c.height=sw?bmp.width:bmp.height;
+  const x=c.getContext('2d');x.translate(c.width/2,c.height/2);x.rotate(deg*Math.PI/180);x.drawImage(bmp,-bmp.width/2,-bmp.height/2);bmp.close&&bmp.close();
+  const t=blob.type==='image/png'?'image/png':blob.type==='image/webp'?'image/webp':'image/jpeg';
+  const out=await new Promise(r=>c.toBlob(r,t,0.92));if(!out)throw new Error('Could not save the rotated photo');return out;
+}
+const MAT={0:[0x10000,0,0,0,0x10000,0,0,0,0x40000000],90:[0,0x10000,0,-0x10000,0,0,0,0,0x40000000],180:[-0x10000,0,0,0,-0x10000,0,0,0,0x40000000],270:[0,-0x10000,0,0x10000,0,0,0,0,0x40000000]};
+async function boxes(blob,start,end){const out=[];let o=start;
+  while(o+8<=end){const h=new DataView(await blob.slice(o,o+16).arrayBuffer());let size=h.getUint32(0),hl=8;const type=String.fromCharCode(h.getUint8(4),h.getUint8(5),h.getUint8(6),h.getUint8(7));
+    if(size===1){size=Number(h.getBigUint64(8));hl=16}else if(size===0)size=end-o;if(size<8)break;out.push({type,start:o,end:o+size,hl});o+=size}return out}
+function subBoxes(dv,start,end){const out=[];let o=start;while(o+8<=end){let size=dv.getUint32(o),hl=8;const type=String.fromCharCode(dv.getUint8(o+4),dv.getUint8(o+5),dv.getUint8(o+6),dv.getUint8(o+7));
+  if(size===1){size=Number(dv.getBigUint64(o+8));hl=16}else if(size===0)size=end-o;if(size<8||o+size>end)break;out.push({type,start:o,end:o+size,hl});o+=size}return out}
+async function rotateVideo(blob,deg){
+  const top=await boxes(blob,0,blob.size),moov=top.find(b=>b.type==='moov');
+  if(!moov)throw new Error('This video format can\'t be rotated (only MP4 and MOV videos can).');
+  const buf=await blob.slice(moov.start,moov.end).arrayBuffer(),dv=new DataView(buf);let done=0;
+  for(const trak of subBoxes(dv,moov.hl,buf.byteLength).filter(b=>b.type==='trak')){
+    const kids=subBoxes(dv,trak.start+trak.hl,trak.end),tkhd=kids.find(b=>b.type==='tkhd'),mdia=kids.find(b=>b.type==='mdia');if(!tkhd||!mdia)continue;
+    const hdlr=subBoxes(dv,mdia.start+mdia.hl,mdia.end).find(b=>b.type==='hdlr');if(!hdlr)continue;
+    const h=hdlr.start+hdlr.hl+8;if(String.fromCharCode(dv.getUint8(h),dv.getUint8(h+1),dv.getUint8(h+2),dv.getUint8(h+3))!=='vide')continue;
+    const m=tkhd.start+tkhd.hl+(dv.getUint8(tkhd.start+tkhd.hl)===1?52:40);
+    const cur=[0,1,3,4].map(i=>dv.getInt32(m+i*4));
+    let now=0;for(const r of [0,90,180,270]){const M=MAT[r];if(M[0]===cur[0]&&M[1]===cur[1]&&M[3]===cur[2]&&M[4]===cur[3])now=r}
+    const next=(now+deg+360)%360;MAT[next].forEach((v,i)=>dv.setInt32(m+i*4,v));done++;
+  }
+  if(!done)throw new Error('No video track found to rotate.');
+  return new Blob([blob.slice(0,moov.start),buf,blob.slice(moov.end)],{type:blob.type});
+}
+async function rotateItem(it,deg){
+  if(!it.blob)throw new Error('Still downloading from Google Drive');
+  const nb=it.type==='video'?await rotateVideo(it.blob,deg):await rotateImage(it.blob,deg);
+  if(it.type!=='video'){const e={'image/png':'png','image/webp':'webp'}[nb.type]||'jpg';if(!(e==='jpg'&&/^jpe?g$/.test(it.ext)))it.ext=e;it.mime=nb.type}
+  it.blob=nb;it.size=nb.size;it.ver=(it.ver||0)+1;it.contentDirty=true;it.dirty=true;it.updated=Date.now();
+  const u=S.urls.get(it.id);if(u){URL.revokeObjectURL(u);S.urls.delete(it.id)}
+  await DB.put('items',it);scheduleSync();
+}
 
 /* ---------- drag & drop from the computer ---------- */
 const canDrag=matchMedia('(pointer:fine)').matches;
