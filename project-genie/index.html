@@ -113,7 +113,8 @@ function finalize(s,max=120){
   return s||'untitled';
 }
 function spaceVal(v,mode){v=clean(v);return mode==='keep'?v:v.replace(/ /g,mode==='_'?'_':'-')}
-function baseName(it,p){
+function baseName(it,p){const b=baseName0(it,p);return it.part?finalize(b+'_part'+it.part):b}
+function baseName0(it,p){
   if(it.customName&&clean(it.customName))return finalize(spaceVal(it.customName,p.spaces||'-'));
   const f=(p.folders||[]).find(x=>x.id===it.folderId);
   const map={project:p.name,client:p.client,site:p.site,audit:p.audit,folder:f?f.name:'',tag:it.tag,date:dDate(it.takenAt),time:dTime(it.takenAt),seq:pad(it.seq||0,3),type:it.type==='video'?'Video':'Photo',note:(it.note||'').trim().split(/\s+/).slice(0,6).join(' ')};
@@ -367,7 +368,7 @@ function editItem(id,quick){
   const gps=it.lat!=null?`<a href="https://maps.google.com/?q=${it.lat},${it.lon}" target="_blank" rel="noopener">${it.lat}, ${it.lon}</a> (±${it.acc??'?'} m)`:'no GPS';
   openModal(`<h2>${quick?'Add details':'Edit item'}</h2>
     ${!it.blob?`<div class="ph" style="border-radius:10px">☁ Still downloading from Google Drive…</div>`:it.type==='video'?`<video class="preview" src="${urlFor(it)}" controls playsinline></video>`:`<img class="preview" src="${urlFor(it)}" alt="">`}
-    ${it.blob?`<div class="row" style="margin-top:8px"><button class="btn" id="eRotL">⟲ Rotate left</button><button class="btn" id="eRotR">⟳ Rotate right</button><span class="muted" id="eRotMsg"></span></div>`:''}
+    ${it.blob?`<div class="row" style="margin-top:8px"><button class="btn" id="eRotL">⟲ Rotate left</button><button class="btn" id="eRotR">⟳ Rotate right</button>${it.type==='video'&&/^(mp4|mov|m4v)$/i.test(it.ext)&&splitCount(it)>1?`<button class="btn" id="eSplit">✂ Split into ${splitCount(it)} parts</button>`:''}<span class="muted" id="eRotMsg"></span></div>`:''}
     <label class="f"><b>File name</b> – speak 🎤, write ✍️ or type. Leave blank to use the automatic pattern.</label>
     <div class="iw"><input id="eCustom" value="${esc(it.customName)}" placeholder="${esc(baseName({...it,customName:''},p))}" autocomplete="off">${tools('eCustom')}</div>
     <div class="namebox" id="eName"></div>
@@ -384,6 +385,11 @@ function editItem(id,quick){
     try{await rotateItem(it,deg);const pv=$('#sheet .preview');if(pv)pv.src=urlFor(it);upd();$('#eRotMsg').textContent='Saved';uiDirty=true}
     catch(e){$('#eRotMsg').textContent='';alert(e.message)}finally{bl.disabled=br.disabled=false}};
   if($('#eRotL')){$('#eRotL').onclick=()=>rot(-90);$('#eRotR').onclick=()=>rot(90)}
+  const sp=$('#eSplit');if(sp)sp.onclick=async()=>{
+    if(!confirm(`Split this ${fmtSize(it.size)} video into ${splitCount(it)} parts of about ${SPLIT.mb} MB each?\n\nNo quality is lost. The parts replace the original video${it.driveId?' (the original is moved to Google Drive\'s trash)':''}. Each part is named with _part1of${splitCount(it)}, _part2of${splitCount(it)}…`))return;
+    document.querySelectorAll('#sheet button').forEach(b=>b.disabled=true);
+    try{await commit();const n=await splitItem(it,m=>$('#eRotMsg').textContent=m);closeModal();renderProject();toast(`Split into ${n} parts`,3500)}
+    catch(e){$('#eRotMsg').textContent='';alert((e&&e.message)||String(e));document.querySelectorAll('#sheet button').forEach(b=>b.disabled=false)}};
   const commit=async()=>{const d=draft(),ch=['folderId','tag','note','customName'].some(k=>d[k]!==it[k]);Object.assign(it,d);if(ch){it.updated=Date.now();it.dirty=true}await DB.put('items',it);if(ch)scheduleSync()};
   $('#eSave').onclick=async()=>{await commit();p.updated=Date.now();DB.put('projects',p);closeModal();renderProject()};
   $('#eDl').onclick=async()=>{if(!it.blob){toast('Still downloading from Google Drive');return}await commit();download(it.blob,names().get(it.id))};
@@ -559,7 +565,7 @@ async function upload(meta,blob){
   if(!u.ok)throw new Error('Upload failed '+u.status);return u.json();
 }
 const putMedia=(id,blob)=>gapi('PATCH',`${UPL}/files/${id}?uploadType=media`,blob);
-const CHUNK=8*1024*1024;
+const CHUNK=8*1024*1024;const CANCEL=new Set();
 async function startSession(url,method,meta,blob){
   const r=await fetch(url,{method,headers:{Authorization:'Bearer '+SYNC.token,'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':blob.type||'application/octet-stream','X-Upload-Content-Length':String(blob.size)},body:JSON.stringify(meta)});
   if(r.status===401){SYNC.token=null;SYNC.exp=0;throw Object.assign(new Error('Sign-in expired'),{auth:true})}
@@ -579,6 +585,7 @@ async function bigUpload(key,blob,init,onProg){
   }
   if(!st){st={k:key,sess:await init(),off:0,size:blob.size,t:Date.now()};await DB.put('meta',st)}
   while(true){
+    if(CANCEL.has(key)){CANCEL.delete(key);await DB.del('meta',key);throw Object.assign(new Error('cancelled'),{cancelled:true})}
     const end=Math.min(st.off+CHUNK,blob.size);
     let r;try{r=await fetch(st.sess,{method:'PUT',headers:{'Content-Range':blob.size?`bytes ${st.off}-${end-1}/${blob.size}`:'bytes */0'},body:blob.slice(st.off,end)})}catch(e){throw new Error(`connection interrupted at ${Math.round(st.off/blob.size*100)}% – will continue from there`)}
     if(r.ok){await DB.del('meta',key);onProg&&onProg(1);return r.json()}
@@ -600,10 +607,10 @@ async function bigDownload(id,size,onProg){
 let wake=null;async function keepAwake(on){try{if(on&&!wake&&navigator.wakeLock){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>wake=null)}else if(!on&&wake){await wake.release();wake=null}}catch(e){}}
 window.addEventListener('beforeunload',e=>{if(SYNC.uploading){e.preventDefault();e.returnValue=''}});
 function cut(s,max=110){s=String(s??'');const e=new TextEncoder();while(e.encode(s).length>max)s=s.slice(0,-1);return s}
-function iProps(it,patch){const o={g_id:it.id,g_proj:it.projectId,g_fold:it.folderId,g_seq:String(it.seq||0),g_ts:String(it.takenAt),g_upd:String(it.updated||it.takenAt),g_type:it.type,g_ext:it.ext,g_tag:cut(it.tag),g_cn:cut(it.customName),g_lat:it.lat==null?'':String(it.lat),g_lon:it.lon==null?'':String(it.lon),g_acc:it.acc==null?'':String(it.acc),g_ver:it.ver?String(it.ver):''};
+function iProps(it,patch){const o={g_id:it.id,g_proj:it.projectId,g_fold:it.folderId,g_seq:String(it.seq||0),g_ts:String(it.takenAt),g_upd:String(it.updated||it.takenAt),g_type:it.type,g_ext:it.ext,g_tag:cut(it.tag),g_cn:cut(it.customName),g_lat:it.lat==null?'':String(it.lat),g_lon:it.lon==null?'':String(it.lon),g_acc:it.acc==null?'':String(it.acc),g_ver:it.ver?String(it.ver):'',g_part:it.part||''};
   for(const k in o)if(o[k]===''){if(patch)o[k]=null;else delete o[k]}return o}
 function fromProps(it,f){const a=f.appProperties||{};const rv=+a.g_ver||0;if(rv!==(it.ver||0)){it.blob=null;it.ver=rv}Object.assign(it,{folderId:a.g_fold,seq:+a.g_seq||0,takenAt:+a.g_ts||it.takenAt||Date.now(),updated:+a.g_upd||0,type:a.g_type||it.type||'photo',ext:a.g_ext||it.ext||'jpg',tag:a.g_tag||'',customName:a.g_cn||'',note:f.description||'',
-  lat:a.g_lat?+a.g_lat:null,lon:a.g_lon?+a.g_lon:null,acc:a.g_acc?+a.g_acc:null,driveId:f.id,driveName:f.name,driveParent:(f.parents||[])[0],mime:f.mimeType,size:+f.size||it.size||0,dirty:false,contentDirty:false});return it}
+  lat:a.g_lat?+a.g_lat:null,lon:a.g_lon?+a.g_lon:null,acc:a.g_acc?+a.g_acc:null,driveId:f.id,driveName:f.name,driveParent:(f.parents||[])[0],mime:f.mimeType,size:+f.size||it.size||0,dirty:false,contentDirty:false,part:a.g_part||''});return it}
 const PCFG=['id','name','client','site','audit','template','spaces','gps','promptNote','folders','cfgUpd'];
 const pickKeys=(o,ks)=>Object.fromEntries(ks.filter(k=>k in o).map(k=>[k,o[k]]));
 const onCell=()=>!!(navigator.connection&&navigator.connection.type==='cellular');
@@ -718,6 +725,7 @@ async function syncItems(p){
         upn++;const label=`Uploading ${upn} of ${ups}`;setSync('syncing',label);SYNC.uploading=true;
         const meta={name,parents:[parent],description:it.note||'',modifiedTime:new Date(it.takenAt).toISOString(),appProperties:iProps(it,false)};
         const r=await bigUpload('up:'+it.id,it.blob,()=>startSession(UPL+'/files?uploadType=resumable&fields=id,name,parents','POST',meta,it.blob),f=>setSync('syncing',`${label} · ${Math.round(f*100)}%`));
+        if(!(await DB.get('items',it.id))){await tombstone(r.id);continue}
         Object.assign(it,{driveId:r.id,driveName:name,driveParent:parent,dirty:false,contentDirty:false});await DB.put('items',it);
       }else if(it.dirty||it.contentDirty||it.driveName!==name||(it.driveParent&&it.driveParent!==parent)){
         if(it.contentDirty&&it.blob){SYNC.uploading=true;setSync('syncing','Uploading changed file');
@@ -726,7 +734,7 @@ async function syncItems(p){
         await gapi('PATCH',u,{name,description:it.note||'',appProperties:iProps(it,true)});
         Object.assign(it,{driveName:name,driveParent:parent,dirty:false,contentDirty:false});await DB.put('items',it);
       }
-    }catch(e){if(e.auth)throw e;console.error(e);SYNC.fails.push(`${name}: ${e.message}`);continue}
+    }catch(e){if(e.auth)throw e;if(e.cancelled)continue;console.error(e);SYNC.fails.push(`${name}: ${e.message}`);continue}
     if(S.p&&S.p.id===p.id){const li=S.items.find(i=>i.id===it.id);if(li)Object.assign(li,{driveId:it.driveId,driveName:it.driveName,driveParent:it.driveParent,dirty:it.dirty,contentDirty:it.contentDirty})}
   }
   return changed;
@@ -738,6 +746,7 @@ function syncSettings(){
     ${!configured()?'<div class="warn">Sync has not been set up for this copy of the app yet.</div>':''}
     <p class="muted">Status: ${esc(syncLine())}</p>
     ${c.enabled?`<label class="check"><input type="checkbox" id="yWifi" ${c.wifiOnly?'checked':''}> Sync only on Wi-Fi (Android; saves mobile data)</label>
+      <div id="yBig"></div>
       <div class="row"><button class="btn pri grow" id="yNow">Sync now</button><button class="btn danger" id="yOff">Turn off sync</button><button class="btn" id="yClose">Close</button></div>
       <p class="muted">Turning sync off keeps everything on this device and in Drive; it just stops syncing. Photos only appear on Drive's website and in Drive for desktop on your PC, in <b>My Drive → Project Genie</b>.</p>`
     :`<div class="row"><button class="btn pri grow" id="yOn" ${configured()?'':'disabled'}>Sign in with Google and turn on</button><button class="btn" id="yClose">Close</button></div>
@@ -747,6 +756,12 @@ function syncSettings(){
   const now=$('#yNow');if(now)now.onclick=()=>{closeModal();if(!tokenOk())signIn();else syncNow()};
   const off=$('#yOff');if(off)off.onclick=async()=>{c.enabled=false;await saveCfg();SYNC.token=null;ls.set('genie.tok','');setSync('off');closeModal();goHome()};
   const w=$('#yWifi');if(w)w.onchange=async()=>{c.wifiOnly=w.checked;await saveCfg()};
+  if($('#yBig'))splitAllLarge().then(big=>{const pend=big.filter(([p,it])=>!it.driveId||it.contentDirty);if(!pend.length||!$('#yBig'))return;
+    $('#yBig').innerHTML=`<div class="warn">${pend.length} large video(s) over ${SPLIT.mb} MB are still uploading. Splitting them lets each smaller part finish and appear in Drive sooner. <div class="row" style="margin-top:8px"><button class="btn gold" id="ySplit">✂ Split ${pend.length} large video(s)</button><span class="muted" id="ySplitMsg"></span></div></div>`;
+    $('#ySplit').onclick=async()=>{if(!confirm(`Split ${pend.length} video(s) into parts of about ${SPLIT.mb} MB each? No quality is lost; the parts replace the originals.`))return;
+      $('#ySplit').disabled=true;let k=0;
+      for(const [p,it] of pend){k++;const prev=S.p;S.p=p;try{await splitItem(it,m=>$('#ySplitMsg').textContent=`Video ${k} of ${pend.length}: ${m}`)}catch(e){alert(`${it.origName||'Video'}: ${e.message}`)}finally{S.p=prev}}
+      $('#ySplitMsg').textContent='Done';uiDirty=true;setTimeout(()=>{closeModal();refreshUI()},800)}});
 }
 window.addEventListener('online',()=>scheduleSync(500));
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')scheduleSync(1500)});
@@ -789,6 +804,60 @@ async function rotateItem(it,deg){
   it.blob=nb;it.size=nb.size;it.ver=(it.ver||0)+1;it.contentDirty=true;it.dirty=true;it.updated=Date.now();
   const u=S.urls.get(it.id);if(u){URL.revokeObjectURL(u);S.urls.delete(it.id)}
   await DB.put('items',it);scheduleSync();
+}
+
+/* ---------- split large videos (lossless, no re-encoding) ---------- */
+const SPLIT={mb:150};let FF=null;
+function loadScript(src){return new Promise((res,rej)=>{const e=document.createElement('script');e.src=src;e.onload=res;e.onerror=()=>rej(new Error('Could not load the video tools. Check your internet connection.'));document.head.appendChild(e)})}
+async function getFF(onMsg){
+  if(FF)return FF;onMsg('Loading video tools (one time, about 31 MB)…');
+  const base=new URL('ffmpeg/',location.href).href;
+  let mod;try{mod=await import(base+'esm/index.js')}catch(e){throw new Error('Could not load the video tools. Check your internet connection.')}
+  let wb=null;
+  for(const u of ['https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.wasm','https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.wasm']){
+    try{const r=await fetch(u);if(r.ok){wb=await r.blob();break}}catch(e){}}
+  if(!wb)throw new Error('Could not load the video tools. Check your internet connection.');
+  const wasmURL=URL.createObjectURL(new Blob([wb],{type:'application/wasm'}));
+  const ff=new mod.FFmpeg();await ff.load({coreURL:base+'ffmpeg-core.js',wasmURL});
+  return FF=ff;
+}
+function videoDuration(blob){return new Promise((res,rej)=>{const v=document.createElement('video'),u=URL.createObjectURL(blob);v.preload='metadata';v.muted=true;
+  v.onloadedmetadata=()=>{const d=v.duration;URL.revokeObjectURL(u);isFinite(d)&&d>0?res(d):rej(new Error('Could not read the video length'))};v.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('This video can\'t be read for splitting'))};v.src=u})}
+const splitCount=it=>Math.ceil(it.blob.size/(SPLIT.mb*1e6));
+async function splitItem(it,onMsg){
+  if(!it.blob)throw new Error('Still downloading from Google Drive');
+  if(it.type!=='video'||!/^(mp4|mov|m4v)$/i.test(it.ext))throw new Error('Only MP4 and MOV videos can be split.');
+  const n=splitCount(it);if(n<2)throw new Error('This video is already small enough.');
+  const p=S.p,dur=await videoDuration(it.blob),seg=Math.max(5,Math.ceil(dur/n));
+  const ff=await getFF(onMsg);const inName='in.'+it.ext.toLowerCase(),ext=it.ext.toLowerCase();
+  try{await ff.createDir('/in')}catch(e){}
+  await ff.mount('WORKERFS',{blobs:[{name:inName,data:it.blob}]},'/in');
+  const prog=({time})=>onMsg(`Splitting… ${Math.min(99,Math.round(time/1e6/dur*100))}%`);ff.on('progress',prog);
+  let outs=[];
+  try{
+    onMsg('Splitting… 0%');
+    const rc=await ff.exec(['-i','/in/'+inName,'-map','0:v:0','-map','0:a?','-c','copy','-f','segment','-segment_time',String(seg),'-reset_timestamps','1','-segment_format_options','movflags=+faststart','part%03d.'+ext]);
+    outs=(await ff.listDir('/')).filter(e=>!e.isDir&&/^part\d{3}\./.test(e.name)).map(e=>e.name).sort();
+    if(rc!==0||outs.length<2){for(const o of outs){try{await ff.deleteFile(o)}catch(e){}}throw new Error('Splitting failed for this video.')}
+    const blobs=[];for(const o of outs){const d=await ff.readFile(o);await ff.deleteFile(o);blobs.push(new Blob([d],{type:it.mime||'video/mp4'}))}
+    const total=blobs.length,items=[];
+    for(let i=0;i<total;i++){
+      const ni={...it,id:uid(),blob:blobs[i],size:blobs[i].size,part:`${i+1}of${total}`,takenAt:it.takenAt+i,origName:`${it.origName||'video'} (part ${i+1} of ${total})`,
+        driveId:null,driveName:null,driveParent:null,ver:0,contentDirty:false,dirty:true,updated:Date.now()};
+      await DB.put('items',ni);items.push(ni);
+    }
+    // remove the original, stopping any upload of it in progress
+    CANCEL.add('up:'+it.id);for(const m of await DB.all('meta'))if(m.k.startsWith('up:'+it.id)||m.k.startsWith('upc:'+it.id))await DB.del('meta',m.k);
+    if(it.driveId)await tombstone(it.driveId);
+    await DB.del('items',it.id);
+    const u=S.urls.get(it.id);if(u){URL.revokeObjectURL(u);S.urls.delete(it.id)}
+    if(S.p&&S.p.id===it.projectId){S.items=S.items.filter(x=>x.id!==it.id).concat(items)}
+    scheduleSync(1500);return total;
+  }finally{ff.off('progress',prog);try{await ff.unmount('/in')}catch(e){}}
+}
+async function splitAllLarge(){
+  const big=[];for(const p of await DB.all('projects'))for(const it of await DB.items(p.id))if(it.type==='video'&&it.blob&&/^(mp4|mov|m4v)$/i.test(it.ext)&&splitCount(it)>1)big.push([p,it]);
+  return big;
 }
 
 /* ---------- drag & drop from the computer ---------- */
