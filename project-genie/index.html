@@ -511,15 +511,15 @@ const configured=()=>!!GCID&&!GCID.startsWith('__');
 async function loadCfg(){const c=await DB.get('meta','sync');if(c)SYNC.cfg=c;return SYNC.cfg}
 async function saveCfg(){await DB.put('meta',SYNC.cfg)}
 async function tombstone(driveId){const t=(await DB.get('meta','tomb'))||{k:'tomb',list:[]};t.list.push(driveId);await DB.put('meta',t)}
-const STXT={off:'Sync off',ok:'Synced',syncing:'Syncing…',auth:'Tap to reconnect',offline:'Offline – will sync later',wifi:'Waiting for Wi-Fi',error:'Sync problem – tap'};
-const SSHORT={off:'',ok:'✓',syncing:'…',auth:'Sign in',offline:'offline',wifi:'Wi-Fi',error:'!'};
+const STXT={off:'Sync off',ok:'Synced',partial:'Some items not synced yet',syncing:'Syncing…',auth:'Tap to reconnect',offline:'Offline – will sync later',wifi:'Waiting for Wi-Fi',error:'Sync problem – tap'};
+const SSHORT={off:'',ok:'✓',partial:'⚠',syncing:'…',auth:'Sign in',offline:'offline',wifi:'Wi-Fi',error:'!'};
 const pillTxt=st=>'☁ '+(S.p?SSHORT[st]:STXT[st]);
-function setSync(st,msg){SYNC.status=st;SYNC.msg=msg||'';const el=$('#syncPill');if(el){el.textContent=pillTxt(st);el.title=STXT[st];el.className='tb '+(['auth','error'].includes(st)?'bad':'ok')}
+function setSync(st,msg){SYNC.status=st;SYNC.msg=msg||'';const el=$('#syncPill');if(el){el.textContent=pillTxt(st)+(st==='syncing'&&/%/.test(msg||'')&&!S.p?' '+(msg.match(/\d+%/)||[''])[0]:'');el.title=STXT[st]+(msg?' – '+msg:'');el.className='tb '+(['auth','error','partial'].includes(st)?'bad':'ok')}
   const c=$('#syncCardTxt');if(c)c.textContent=syncLine()}
-function pillHtml(){return SYNC.cfg.enabled?`<button class="tb ${['auth','error'].includes(SYNC.status)?'bad':'ok'}" id="syncPill" title="${STXT[SYNC.status]}">${pillTxt(SYNC.status)}</button>`:''}
+function pillHtml(){return SYNC.cfg.enabled?`<button class="tb ${['auth','error','partial'].includes(SYNC.status)?'bad':'ok'}" id="syncPill" title="${STXT[SYNC.status]}">${pillTxt(SYNC.status)}</button>`:''}
 function syncLine(){return SYNC.cfg.enabled?`${STXT[SYNC.status]}${SYNC.cfg.email?' · '+SYNC.cfg.email:''}${SYNC.msg?' · '+SYNC.msg:''}`:'Off – photos are only on this device'}
 function syncCardHtml(){return`<div class="synccard"><b>☁ Google Drive sync</b><span class="muted grow" id="syncCardTxt">${esc(syncLine())}</span><button class="btn" id="bSync">${SYNC.cfg.enabled?'Sync settings':'Turn on'}</button></div>`}
-function pillClick(){if(['auth'].includes(SYNC.status)||!tokenOk()){signIn();return}if(SYNC.status==='error'){syncSettings();return}syncNow()}
+function pillClick(){if(['auth'].includes(SYNC.status)||!tokenOk()){signIn();return}if(['error','partial'].includes(SYNC.status)){syncSettings();return}if(SYNC.status==='syncing'){toast(SYNC.msg||'Syncing…');return}syncNow()}
 function signIn(){
   if(!configured()){alert('Google Drive sync has not been set up for this copy of the app yet.');return}
   if(!navigator.onLine){toast('You are offline. Connect to the internet to sign in.');return}
@@ -559,6 +559,46 @@ async function upload(meta,blob){
   if(!u.ok)throw new Error('Upload failed '+u.status);return u.json();
 }
 const putMedia=(id,blob)=>gapi('PATCH',`${UPL}/files/${id}?uploadType=media`,blob);
+const CHUNK=8*1024*1024;
+async function startSession(url,method,meta,blob){
+  const r=await fetch(url,{method,headers:{Authorization:'Bearer '+SYNC.token,'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':blob.type||'application/octet-stream','X-Upload-Content-Length':String(blob.size)},body:JSON.stringify(meta)});
+  if(r.status===401){SYNC.token=null;SYNC.exp=0;throw Object.assign(new Error('Sign-in expired'),{auth:true})}
+  if(!r.ok)throw new Error('Upload could not start ('+r.status+')');
+  return r.headers.get('Location');
+}
+// Uploads in 8 MB pieces and remembers progress, so an interrupted upload continues where it stopped
+async function bigUpload(key,blob,init,onProg){
+  let st=await DB.get('meta',key);
+  if(st&&(st.size!==blob.size||Date.now()-st.t>5*864e5))st=null;
+  if(st){
+    try{const r=await fetch(st.sess,{method:'PUT',headers:{'Content-Range':`bytes */${blob.size}`}});
+      if(r.ok){await DB.del('meta',key);return r.json()}
+      if(r.status===308){const rg=r.headers.get('Range');if(rg)st.off=+rg.split('-')[1]+1;else if(r.headers.get('Range')===null&&st.off>0){/* keep our own count */}}
+      else st=null;
+    }catch(e){if(!navigator.onLine)throw e}
+  }
+  if(!st){st={k:key,sess:await init(),off:0,size:blob.size,t:Date.now()};await DB.put('meta',st)}
+  while(true){
+    const end=Math.min(st.off+CHUNK,blob.size);
+    let r;try{r=await fetch(st.sess,{method:'PUT',headers:{'Content-Range':blob.size?`bytes ${st.off}-${end-1}/${blob.size}`:'bytes */0'},body:blob.slice(st.off,end)})}catch(e){throw new Error(`connection interrupted at ${Math.round(st.off/blob.size*100)}% – will continue from there`)}
+    if(r.ok){await DB.del('meta',key);onProg&&onProg(1);return r.json()}
+    if(r.status===308){const rg=r.headers.get('Range');st.off=rg?+rg.split('-')[1]+1:end;await DB.put('meta',st);onProg&&onProg(st.off/blob.size);continue}
+    if(r.status===404||r.status===410){await DB.del('meta',key);throw new Error('Upload expired – will start again')}
+    throw new Error('Upload interrupted ('+r.status+') – will continue');
+  }
+}
+async function bigDownload(id,size,onProg){
+  const PART=16*1024*1024;if(!size||size<=PART){const r=await gapi('GET',`/files/${id}?alt=media`);return r.blob()}
+  const parts=[];for(let o=0;o<size;o+=PART){
+    const r=await fetch(`${DRIVE}/files/${id}?alt=media`,{headers:{Authorization:'Bearer '+SYNC.token,Range:`bytes=${o}-${Math.min(o+PART,size)-1}`}});
+    if(r.status===401){SYNC.token=null;SYNC.exp=0;throw Object.assign(new Error('Sign-in expired'),{auth:true})}
+    if(!r.ok)throw new Error('Download interrupted ('+r.status+')');
+    parts.push(await r.blob());onProg&&onProg(Math.min(o+PART,size)/size);
+  }
+  return new Blob(parts);
+}
+let wake=null;async function keepAwake(on){try{if(on&&!wake&&navigator.wakeLock){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>wake=null)}else if(!on&&wake){await wake.release();wake=null}}catch(e){}}
+window.addEventListener('beforeunload',e=>{if(SYNC.uploading){e.preventDefault();e.returnValue=''}});
 function cut(s,max=110){s=String(s??'');const e=new TextEncoder();while(e.encode(s).length>max)s=s.slice(0,-1);return s}
 function iProps(it,patch){const o={g_id:it.id,g_proj:it.projectId,g_fold:it.folderId,g_seq:String(it.seq||0),g_ts:String(it.takenAt),g_upd:String(it.updated||it.takenAt),g_type:it.type,g_ext:it.ext,g_tag:cut(it.tag),g_cn:cut(it.customName),g_lat:it.lat==null?'':String(it.lat),g_lon:it.lon==null?'':String(it.lon),g_acc:it.acc==null?'':String(it.acc),g_ver:it.ver?String(it.ver):''};
   for(const k in o)if(o[k]===''){if(patch)o[k]=null;else delete o[k]}return o}
@@ -574,10 +614,10 @@ async function syncNow(){
   if(!navigator.onLine)return setSync('offline');
   if(SYNC.cfg.wifiOnly&&onCell())return setSync('wifi');
   if(!tokenOk())return setSync('auth');
-  SYNC.busy=true;setSync('syncing');
-  try{await doSync();setSync('ok')}
+  SYNC.busy=true;SYNC.fails=[];setSync('syncing');
+  try{await doSync();if(SYNC.fails.length)setSync('partial',`${SYNC.fails.length} item(s) will retry: ${SYNC.fails[0]}`);else setSync('ok')}
   catch(e){console.error(e);setSync(e.auth?'auth':'error',e.auth?'':e.message)}
-  finally{SYNC.busy=false;if(SYNC.again){SYNC.again=false;scheduleSync(500)}}
+  finally{SYNC.busy=false;SYNC.uploading=false;keepAwake(false);if(SYNC.again){SYNC.again=false;scheduleSync(500)}else if(SYNC.status==='partial')scheduleSync(30000)}
 }
 let uiDirty=false;
 async function refreshUI(){
@@ -626,7 +666,7 @@ async function doSync(){
       await gapi('PATCH',`/files/${p.driveId}?fields=id`,{name:fname,appProperties:{g_pid:p.id,g_upd:String(p.cfgUpd)}});
     }
     await DB.put('projects',p);
-    if(await syncItems(p))changed=true;
+    try{if(await syncItems(p))changed=true}catch(e){if(e.auth)throw e;console.error(e);SYNC.fails.push(p.name+': '+e.message)}
   }
   if(changed)await refreshUI();
   // download files added on other devices
@@ -634,7 +674,7 @@ async function doSync(){
     for(const it of await DB.items(p.id)){
       if(it.blob||!it.driveId)continue;
       if(SYNC.cfg.wifiOnly&&onCell())return;
-      const r=await gapi('GET',`/files/${it.driveId}?alt=media`);const b=await r.blob();
+      let b;try{b=await bigDownload(it.driveId,it.size,f=>setSync('syncing',`Downloading ${Math.round(f*100)}%`))}catch(e){if(e.auth)throw e;SYNC.fails.push('download '+(it.driveName||'')+': '+e.message);continue}
       const cur=await DB.get('items',it.id);if(!cur)continue;cur.blob=new Blob([b],{type:cur.mime||b.type});cur.size=b.size;await DB.put('items',cur);
       if(S.p&&S.p.id===p.id){const li=S.items.find(i=>i.id===it.id);if(li){li.blob=cur.blob;li.size=b.size}uiDirty=true}
     }
@@ -668,18 +708,25 @@ async function syncItems(p){
   const ord=new Map(p.folders.map((f,i)=>[f.id,i]));
   all.sort((a,b)=>(ord.get(a.folderId)??99)-(ord.get(b.folderId)??99)||a.seq-b.seq||a.takenAt-b.takenAt);
   const nm=uniqueNames(all,p);
-  for(const it of all){
+  const order=[...all.filter(i=>i.driveId),...all.filter(i=>!i.driveId&&i.blob).sort((a,b)=>a.blob.size-b.blob.size)];
+  const ups=order.filter(i=>!i.driveId).length;let upn=0;
+  if(order.some(i=>(!i.driveId||i.contentDirty)&&i.blob&&i.blob.size>20e6))keepAwake(true);
+  for(const it of order){
     const name=nm.get(it.id),parent=fmap[it.folderId]||p.driveId;
-    if(!it.driveId){
-      if(!it.blob)continue;
-      const r=await upload({name,parents:[parent],description:it.note||'',modifiedTime:new Date(it.takenAt).toISOString(),appProperties:iProps(it,false)},it.blob);
-      Object.assign(it,{driveId:r.id,driveName:name,driveParent:parent,dirty:false});await DB.put('items',it);
-    }else if(it.dirty||it.contentDirty||it.driveName!==name||(it.driveParent&&it.driveParent!==parent)){
-      if(it.contentDirty&&it.blob){await putMedia(it.driveId,it.blob);it.contentDirty=false}
-      let u=`/files/${it.driveId}?fields=id`;if(it.driveParent&&it.driveParent!==parent)u+=`&addParents=${parent}&removeParents=${it.driveParent}`;
-      await gapi('PATCH',u,{name,description:it.note||'',appProperties:iProps(it,true)});
-      Object.assign(it,{driveName:name,driveParent:parent,dirty:false,contentDirty:false});await DB.put('items',it);
-    }
+    try{
+      if(!it.driveId){
+        upn++;const label=`Uploading ${upn} of ${ups}`;setSync('syncing',label);SYNC.uploading=true;
+        const meta={name,parents:[parent],description:it.note||'',modifiedTime:new Date(it.takenAt).toISOString(),appProperties:iProps(it,false)};
+        const r=await bigUpload('up:'+it.id,it.blob,()=>startSession(UPL+'/files?uploadType=resumable&fields=id,name,parents','POST',meta,it.blob),f=>setSync('syncing',`${label} · ${Math.round(f*100)}%`));
+        Object.assign(it,{driveId:r.id,driveName:name,driveParent:parent,dirty:false,contentDirty:false});await DB.put('items',it);
+      }else if(it.dirty||it.contentDirty||it.driveName!==name||(it.driveParent&&it.driveParent!==parent)){
+        if(it.contentDirty&&it.blob){SYNC.uploading=true;setSync('syncing','Uploading changed file');
+          await bigUpload('upc:'+it.id+':'+(it.ver||0),it.blob,()=>startSession(`${UPL}/files/${it.driveId}?uploadType=resumable&fields=id`,'PATCH',{},it.blob),f=>setSync('syncing',`Uploading changed file · ${Math.round(f*100)}%`));it.contentDirty=false}
+        let u=`/files/${it.driveId}?fields=id`;if(it.driveParent&&it.driveParent!==parent)u+=`&addParents=${parent}&removeParents=${it.driveParent}`;
+        await gapi('PATCH',u,{name,description:it.note||'',appProperties:iProps(it,true)});
+        Object.assign(it,{driveName:name,driveParent:parent,dirty:false,contentDirty:false});await DB.put('items',it);
+      }
+    }catch(e){if(e.auth)throw e;console.error(e);SYNC.fails.push(`${name}: ${e.message}`);continue}
     if(S.p&&S.p.id===p.id){const li=S.items.find(i=>i.id===it.id);if(li)Object.assign(li,{driveId:it.driveId,driveName:it.driveName,driveParent:it.driveParent,dirty:it.dirty,contentDirty:it.contentDirty})}
   }
   return changed;
