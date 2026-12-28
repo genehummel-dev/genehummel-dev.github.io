@@ -45,7 +45,7 @@ main{max-width:1100px;margin:0 auto;padding:12px 12px 190px}
 #capbar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--line);padding:10px 12px;padding-bottom:max(10px,env(safe-area-inset-bottom));box-shadow:0 -4px 16px rgba(0,0,0,.06)}
 #capbar .in{max-width:1100px;margin:0 auto;display:grid;gap:8px}
 #capbar .sel{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-#capbar .acts{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+#capbar .acts{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px}
 #capbar .acts .btn{min-height:54px;font-weight:600}
 label.f{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
 input[type=text],input:not([type]),select,textarea{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff;min-height:44px}
@@ -96,7 +96,8 @@ textarea{min-height:80px;resize:vertical}
 <div id="dropov"></div>
 <input type="file" id="inPhoto" accept="image/*" capture="environment" hidden>
 <input type="file" id="inVideo" accept="video/*" capture="environment" hidden>
-<input type="file" id="inImport" accept="image/*,video/*" multiple hidden>
+<input type="file" id="inImport" accept="image/*,video/*,application/pdf,.pdf" multiple hidden>
+<input type="file" id="inScan" accept="image/*" capture="environment" hidden>
 <script>
 'use strict';
 /*CORE-START*/
@@ -117,7 +118,7 @@ function baseName(it,p){const b=baseName0(it,p);return it.part?finalize(b+'_part
 function baseName0(it,p){
   if(it.customName&&clean(it.customName))return finalize(spaceVal(it.customName,p.spaces||'-'));
   const f=(p.folders||[]).find(x=>x.id===it.folderId);
-  const map={project:p.name,client:p.client,site:p.site,audit:p.audit,folder:f?f.name:'',tag:it.tag,date:dDate(it.takenAt),time:dTime(it.takenAt),seq:pad(it.seq||0,3),type:it.type==='video'?'Video':'Photo',note:(it.note||'').trim().split(/\s+/).slice(0,6).join(' ')};
+  const map={project:p.name,client:p.client,site:p.site,audit:p.audit,folder:f?f.name:'',tag:it.tag,date:dDate(it.takenAt),time:dTime(it.takenAt),seq:pad(it.seq||0,3),type:it.type==='video'?'Video':it.type==='doc'?'Document':'Photo',note:(it.note||'').trim().split(/\s+/).slice(0,6).join(' ')};
   const raw=(p.template||DEFAULT_TPL).replace(/\{(\w+)\}/g,(m,k)=>k in map?spaceVal(map[k],p.spaces||'-'):m);
   return finalize(clean(raw));
 }
@@ -245,6 +246,7 @@ function writePad(el,onChange){
 /* ---------- state ---------- */
 const S={projects:[],p:null,items:[],filter:'all',folder:null,tag:'',urls:new Map(),installEvt:null,counts:{}};
 const folderOf=it=>S.p.folders.find(f=>f.id===it.folderId);
+const thumbFor=it=>{if(!it.thumb)return'';const k=it.id+':t';if(!S.urls.has(k))S.urls.set(k,URL.createObjectURL(it.thumb));return S.urls.get(k)};
 const urlFor=it=>{if(!it.blob)return'';if(!S.urls.has(it.id))S.urls.set(it.id,URL.createObjectURL(it.blob));return S.urls.get(it.id)};
 function dropUrls(){for(const u of S.urls.values())URL.revokeObjectURL(u);S.urls.clear()}
 function sortItems(list){const ord=new Map(S.p.folders.map((f,i)=>[f.id,i]));return list.slice().sort((a,b)=>(ord.get(a.folderId)??99)-(ord.get(b.folderId)??99)||a.seq-b.seq||a.takenAt-b.takenAt)}
@@ -307,9 +309,9 @@ function renderProject(){
       <button class="chip" id="bAddF">+ Folder</button></div>
     ${canDrag?'<div class="dz-hint">Tip: drag photos, videos or whole folders from your computer onto a folder above (or anywhere here to add them to the selected folder). Drag a photo onto a folder to move it.</div>':''}
     ${shown.length?`<div class="grid">${shown.map(it=>`<button class="tile" data-i="${it.id}" draggable="true">
-        ${!it.blob?`<div class="ph">☁ downloading…</div>`:it.type==='video'?`<video src="${urlFor(it)}#t=0.1" muted preload="metadata" playsinline></video><span class="badge">VIDEO</span>`:`<img loading="lazy" src="${urlFor(it)}" alt="">`}
+        ${it.type==='doc'?(it.thumb?`<img src="${thumbFor(it)}" alt="" style="object-fit:contain;background:#fff">`:`<div class="ph" style="font-size:34px">📄</div>`)+`<span class="badge">PDF${it.pages?' · '+it.pages+' pg':''}</span>`:!it.blob?`<div class="ph">☁ downloading…</div>`:it.type==='video'?`<video src="${urlFor(it)}#t=0.1" muted preload="metadata" playsinline></video><span class="badge">VIDEO</span>`:`<img loading="lazy" src="${urlFor(it)}" alt="">`}
         ${it.note?'<span class="nt">note</span>':''}<span class="nm">${esc(nm.get(it.id))}</span></button>`).join('')}</div>`
-      :`<div class="empty">No photos here yet. Choose a folder and tag below, then tap <b>Photo</b> or <b>Video</b>.</div>`}`;
+      :`<div class="empty">Nothing here yet. Choose a folder and tag below, then tap <b>Photo</b>, <b>Video</b> or <b>Scan</b>.</div>`}`;
   document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{S.filter=b.dataset.f;if(S.filter!=='all'){S.folder=S.filter;rememberSticky()}renderProject()});
   $('#bAddF').onclick=addFolderPrompt;
   document.querySelectorAll('[data-i]').forEach(b=>{b.onclick=()=>editItem(b.dataset.i);b.ondragstart=e=>{e.dataTransfer.setData('text/x-genie-item',b.dataset.i);e.dataTransfer.effectAllowed='move'}});
@@ -321,12 +323,12 @@ function renderCapbar(){
   cb.innerHTML=`<div class="in"><div class="sel">
       <select id="cFolder" aria-label="Folder">${S.p.folders.map(f=>`<option value="${f.id}" ${f.id===S.folder?'selected':''}>📁 ${esc(f.name)}</option>`).join('')}</select>
       <div class="iw"><input id="cTag" placeholder="Tag / item" value="${esc(S.tag)}" list="tagsDL" autocomplete="off">${SR?`<button type="button" class="ib" data-mic="cTag" aria-label="Speak tag">🎤</button>`:''}</div><datalist id="tagsDL">${tagList().map(t=>`<option value="${esc(t)}">`).join('')}</datalist></div>
-    <div class="acts"><button class="btn pri" id="cPhoto">📷 Photo</button><button class="btn pri" id="cVideo">🎥 Video</button><button class="btn" id="cImport">⬆ Import</button></div></div>`;
+    <div class="acts"><button class="btn pri" id="cPhoto">📷 Photo</button><button class="btn pri" id="cVideo">🎥 Video</button><button class="btn pri" id="cScan">📄 Scan</button><button class="btn" id="cImport">⬆ Import</button></div></div>`;
   $('#cFolder').onchange=e=>{S.folder=e.target.value;rememberSticky()};
   $('#cTag').onchange=e=>{S.tag=e.target.value.trim();rememberSticky()};
   $('#cTag').oninput=e=>{S.tag=e.target.value.trim()};
   wireTools(()=>{S.tag=$('#cTag').value.trim();rememberSticky()});
-  $('#cPhoto').onclick=()=>pick('#inPhoto');$('#cVideo').onclick=()=>pick('#inVideo');$('#cImport').onclick=()=>pick('#inImport');
+  $('#cPhoto').onclick=()=>pick('#inPhoto');$('#cVideo').onclick=()=>pick('#inVideo');$('#cImport').onclick=()=>pick('#inImport');$('#cScan').onclick=scanStart;
 }
 function pick(sel){const el=$(sel);el.value='';el.click()}
 let stickyT;function rememberSticky(){clearTimeout(stickyT);stickyT=setTimeout(()=>{S.p.lastFolder=S.folder;S.p.lastTag=S.tag;DB.put('projects',S.p)},300)}
@@ -334,7 +336,7 @@ let stickyT;function rememberSticky(){clearTimeout(stickyT);stickyT=setTimeout((
 function getGPS(){return new Promise(res=>{if(!navigator.geolocation)return res(null);
   navigator.geolocation.getCurrentPosition(p=>res({lat:+p.coords.latitude.toFixed(6),lon:+p.coords.longitude.toFixed(6),acc:Math.round(p.coords.accuracy)}),()=>res(null),{enableHighAccuracy:true,timeout:10000,maximumAge:60000})})}
 
-const isMedia=f=>/^(image|video)\//.test(f.type||'')||/\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?|mp4|mov|m4v|webm|3gp|avi|mkv)$/i.test(f.name||'');
+const isMedia=f=>/^(image|video)\//.test(f.type||'')||/\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?|mp4|mov|m4v|webm|3gp|avi|mkv|pdf)$/i.test(f.name||'')||f.type==='application/pdf';
 async function addFiles(files,source,folderId){
   if(!files||!files.length||!S.p)return;
   const all=files.length;files=files.filter(isMedia);const skipped=all-files.length;
@@ -343,7 +345,7 @@ async function addFiles(files,source,folderId){
   let n=0;
   for(const f of files){
     if(files.length>3)toast(`Adding ${++n} of ${files.length}…`,60000);
-    const type=(f.type||'').startsWith('video')||/\.(mp4|mov|webm|3gp|m4v)$/i.test(f.name||'')?'video':'photo';
+    const type=f.type==='application/pdf'||/\.pdf$/i.test(f.name||'')?'doc':(f.type||'').startsWith('video')||/\.(mp4|mov|webm|3gp|m4v)$/i.test(f.name||'')?'video':'photo';
     const it={id:uid(),projectId:p.id,folderId:fid,type,mime:f.type||'',ext:extOf(f),blob:new Blob([f],{type:f.type||''}),tag:S.tag,note:'',
       takenAt:source==='import'?(f.lastModified||Date.now()):Date.now(),lat:null,lon:null,acc:null,seq:nextSeq(fid),customName:'',size:f.size,origName:f.name||'',updated:Date.now(),dirty:true};
     try{await DB.put('items',it)}catch(e){alert('Could not save this file. The device may be out of storage.\n\n'+e);return}
@@ -356,7 +358,8 @@ async function addFiles(files,source,folderId){
   toast((added.length===1?`Saved as ${names().get(added[0].id)}`:`${added.length} files added to ${fname}`)+(skipped?` (${skipped} non-photo file${skipped>1?'s':''} skipped)`:''),3500);
   if(p.gps!==false&&source!=='import'){getGPS().then(async g=>{if(!g)return;for(const it of added){Object.assign(it,g,{updated:Date.now(),dirty:true});await DB.put('items',it)}scheduleSync()})}
   scheduleSync();
-  if(p.promptNote!==false&&source!=='import'&&added.length===1)editItem(added[0].id,true);
+  if(p.promptNote!==false&&source!=='import'&&source!=='scan'&&added.length===1)editItem(added[0].id,true);
+  return added;
 }
 $('#inPhoto').onchange=e=>addFiles([...e.target.files],'camera');
 $('#inVideo').onchange=e=>addFiles([...e.target.files],'camera');
@@ -367,8 +370,8 @@ function editItem(id,quick){
   const it=S.items.find(i=>i.id===id);if(!it)return;const p=S.p;
   const gps=it.lat!=null?`<a href="https://maps.google.com/?q=${it.lat},${it.lon}" target="_blank" rel="noopener">${it.lat}, ${it.lon}</a> (±${it.acc??'?'} m)`:'no GPS';
   openModal(`<h2>${quick?'Add details':'Edit item'}</h2>
-    ${!it.blob?`<div class="ph" style="border-radius:10px">☁ Still downloading from Google Drive…</div>`:it.type==='video'?`<video class="preview" src="${urlFor(it)}" controls playsinline></video>`:`<img class="preview" src="${urlFor(it)}" alt="">`}
-    ${it.blob?`<div class="row" style="margin-top:8px"><button class="btn" id="eRotL">⟲ Rotate left</button><button class="btn" id="eRotR">⟳ Rotate right</button>${it.type==='video'&&/^(mp4|mov|m4v)$/i.test(it.ext)&&splitCount(it)>1?`<button class="btn" id="eSplit">✂ Split into ${splitCount(it)} parts</button>`:''}<span class="muted" id="eRotMsg"></span></div>`:''}
+    ${it.type==='doc'?`<div style="text-align:center">${it.thumb?`<img class="preview" src="${thumbFor(it)}" style="background:#fff" alt="">`:'<div class="ph" style="border-radius:10px;font-size:40px">📄</div>'}${it.blob?`<button class="btn" id="eOpenPdf" style="margin-top:6px">Open PDF${it.pages?' ('+it.pages+' pages)':''}</button>`:'<p class="muted">☁ Still downloading from Google Drive…</p>'}</div>`:!it.blob?`<div class="ph" style="border-radius:10px">☁ Still downloading from Google Drive…</div>`:it.type==='video'?`<video class="preview" src="${urlFor(it)}" controls playsinline></video>`:`<img class="preview" src="${urlFor(it)}" alt="">`}
+    ${it.blob&&it.type!=='doc'?`<div class="row" style="margin-top:8px"><button class="btn" id="eRotL">⟲ Rotate left</button><button class="btn" id="eRotR">⟳ Rotate right</button>${it.type==='video'&&/^(mp4|mov|m4v)$/i.test(it.ext)&&splitCount(it)>1?`<button class="btn" id="eSplit">✂ Split into ${splitCount(it)} parts</button>`:''}<span class="muted" id="eRotMsg"></span></div>`:''}
     <label class="f"><b>File name</b> – speak 🎤, write ✍️ or type. Leave blank to use the automatic pattern.</label>
     <div class="iw"><input id="eCustom" value="${esc(it.customName)}" placeholder="${esc(baseName({...it,customName:''},p))}" autocomplete="off">${tools('eCustom')}</div>
     <div class="namebox" id="eName"></div>
@@ -385,6 +388,7 @@ function editItem(id,quick){
     try{await rotateItem(it,deg);const pv=$('#sheet .preview');if(pv)pv.src=urlFor(it);upd();$('#eRotMsg').textContent='Saved';uiDirty=true}
     catch(e){$('#eRotMsg').textContent='';alert(e.message)}finally{bl.disabled=br.disabled=false}};
   if($('#eRotL')){$('#eRotL').onclick=()=>rot(-90);$('#eRotR').onclick=()=>rot(90)}
+  const op=$('#eOpenPdf');if(op)op.onclick=()=>window.open(urlFor(it),'_blank');
   const sp=$('#eSplit');if(sp)sp.onclick=async()=>{
     if(!confirm(`Split this ${fmtSize(it.size)} video into ${splitCount(it)} parts of about ${SPLIT.mb} MB each?\n\nNo quality is lost. The parts replace the original video${it.driveId?' (the original is moved to Google Drive\'s trash)':''}. Each part is named with _part1of${splitCount(it)}, _part2of${splitCount(it)}…`))return;
     document.querySelectorAll('#sheet button').forEach(b=>b.disabled=true);
@@ -459,7 +463,7 @@ body{font:14px/1.4 Segoe UI,Arial,sans-serif;color:#1c2328;margin:24px}h1{color:
 .c img{width:100%;max-height:300px;object-fit:contain;background:#f2f2f2}.n{font-family:Consolas,monospace;font-size:12px;word-break:break-all}.v{display:block;padding:40px;text-align:center;background:#f2f2f2}
 @media print{body{margin:10mm}.g{gap:10px}}</style></head><body>
 <h1>${esc(p.name)}</h1><div class="meta">${esc([p.client,p.site,p.audit].filter(Boolean).join(' · '))} · Report generated ${esc(new Date().toLocaleString())} · ${rows.length} items</div>
-${groups.map(g=>`<h2>${esc(g.name)}</h2><div class="g">${g.rows.map(r=>`<div class="c">${r.it.type==='video'?`<a class="v" href="${enc(r.rel)}">▶ Video – open file</a>`:`<img src="${enc(r.rel)}" alt="">`}
+${groups.map(g=>`<h2>${esc(g.name)}</h2><div class="g">${g.rows.map(r=>`<div class="c">${r.it.type==='doc'?`<a class="v" href="${enc(r.rel)}">📄 Document – open PDF</a>`:r.it.type==='video'?`<a class="v" href="${enc(r.rel)}">▶ Video – open file</a>`:`<img src="${enc(r.rel)}" alt="">`}
 <div class="n">${esc(r.name)}</div><div><b>${esc(r.it.tag||'')}</b> ${esc(new Date(r.it.takenAt).toLocaleString())}${r.it.lat!=null?` · <a href="https://maps.google.com/?q=${r.it.lat},${r.it.lon}">GPS</a>`:''}</div>${r.it.note?`<div>${esc(r.it.note).replace(/\n/g,'<br>')}</div>`:''}</div>`).join('')}</div>`).join('')}
 </body></html>`;
 }
@@ -766,6 +770,163 @@ function syncSettings(){
 window.addEventListener('online',()=>scheduleSync(500));
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')scheduleSync(1500)});
 setInterval(()=>{if(document.visibilityState==='visible')syncNow()},90000);
+
+/* ---------- document scanner ---------- */
+const SCAN={pages:[],img:null,quad:null,filter:'doc',rot:0};
+function scanStart(){if(!S.p)return;SCAN.pages=[];pick('#inScan')}
+async function scanLoad(file){
+  let bmp;try{bmp=await createImageBitmap(file,{imageOrientation:'from-image'})}catch(e){try{bmp=await createImageBitmap(file)}catch(e2){alert('This picture can\'t be opened (HEIC photos must be converted to JPG first).');return}}
+  const MAX=2600,k=Math.min(1,MAX/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas');c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close&&bmp.close();
+  SCAN.img=c;SCAN.quad=detectQuad(c)||defaultQuad(c);SCAN.auto=!!SCAN.quad.auto;scanEditor();
+}
+function defaultQuad(c){const m=0.06;return[[c.width*m,c.height*m],[c.width*(1-m),c.height*m],[c.width*(1-m),c.height*(1-m)],[c.width*m,c.height*(1-m)]]}
+// Finds the page: the largest bright area, then its four outermost corners
+function detectQuad(src){
+  const W=360,H=Math.round(src.height*W/src.width),c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d');x.drawImage(src,0,0,W,H);
+  const d=x.getImageData(0,0,W,H).data,g=new Float32Array(W*H);for(let i=0;i<W*H;i++)g[i]=0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2];
+  const b=boxBlur(boxBlur(g,W,H,3),W,H,3);
+  const hist=new Array(256).fill(0);for(const v of b)hist[Math.min(255,v|0)]++;
+  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];let sB=0,wB=0,best=0,th=128;
+  for(let t=0;t<256;t++){wB+=hist[t];if(!wB)continue;const wF=W*H-wB;if(!wF)break;sB+=t*hist[t];const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)**2;if(v>best){best=v;th=t}}
+  const m=new Uint8Array(W*H);for(let i=0;i<W*H;i++)m[i]=b[i]>th?1:0;
+  const lab=new Int32Array(W*H),q=new Int32Array(W*H);let bestL=0,bestN=0,L=0;
+  for(let s=0;s<W*H;s++){if(!m[s]||lab[s])continue;L++;let h=0,t=0,n=0;q[t++]=s;lab[s]=L;
+    while(h<t){const p=q[h++];n++;const px=p%W,py=(p/W)|0;
+      if(px>0&&m[p-1]&&!lab[p-1]){lab[p-1]=L;q[t++]=p-1}if(px<W-1&&m[p+1]&&!lab[p+1]){lab[p+1]=L;q[t++]=p+1}
+      if(py>0&&m[p-W]&&!lab[p-W]){lab[p-W]=L;q[t++]=p-W}if(py<H-1&&m[p+W]&&!lab[p+W]){lab[p+W]=L;q[t++]=p+W}}
+    if(n>bestN){bestN=n;bestL=L}}
+  if(bestN<W*H*0.08||bestN>W*H*0.97)return null;
+  let tl=[0,0,1e9],tr=[0,0,-1e9],br=[0,0,-1e9],bl=[0,0,1e9];
+  for(let p=0;p<W*H;p++){if(lab[p]!==bestL)continue;const px=p%W,py=(p/W)|0,s=px+py,df=px-py;
+    if(s<tl[2])tl=[px,py,s];if(s>br[2])br=[px,py,s];if(df>tr[2])tr=[px,py,df];if(df<bl[2])bl=[px,py,df]}
+  const k=src.width/W,qd=[tl,tr,br,bl].map(p=>[p[0]*k,p[1]*k]);
+  const area=Math.abs(polyArea(qd))/(src.width*src.height);if(area<0.08)return null;qd.auto=true;return qd;
+}
+function polyArea(p){let a=0;for(let i=0;i<p.length;i++){const[j,k]=[p[i],p[(i+1)%p.length]];a+=j[0]*k[1]-k[0]*j[1]}return a/2}
+function boxBlur(src,W,H,r){const out=new Float32Array(W*H),tmp=new Float32Array(W*H);
+  for(let y=0;y<H;y++){let acc=0;const o=y*W;for(let x=-r;x<=r;x++)acc+=src[o+Math.min(W-1,Math.max(0,x))];
+    for(let x=0;x<W;x++){tmp[o+x]=acc/(2*r+1);acc+=src[o+Math.min(W-1,x+r+1)]-src[o+Math.max(0,x-r)]}}
+  for(let x=0;x<W;x++){let acc=0;for(let y=-r;y<=r;y++)acc+=tmp[Math.min(H-1,Math.max(0,y))*W+x];
+    for(let y=0;y<H;y++){out[y*W+x]=acc/(2*r+1);acc+=tmp[Math.min(H-1,y+r+1)*W+x]-tmp[Math.max(0,y-r)*W+x]}}
+  return out}
+function solve8(A,b){const n=8;for(let i=0;i<n;i++){let mx=i;for(let r=i+1;r<n;r++)if(Math.abs(A[r][i])>Math.abs(A[mx][i]))mx=r;[A[i],A[mx]]=[A[mx],A[i]];[b[i],b[mx]]=[b[mx],b[i]];
+  for(let r=i+1;r<n;r++){const f=A[r][i]/A[i][i];for(let c=i;c<n;c++)A[r][c]-=f*A[i][c];b[r]-=f*b[i]}}
+  const x=new Array(n);for(let i=n-1;i>=0;i--){let s=b[i];for(let c=i+1;c<n;c++)s-=A[i][c]*x[c];x[i]=s/A[i][i]}return x}
+function homography(from,to){const A=[],b=[];for(let i=0;i<4;i++){const[x,y]=from[i],[u,v]=to[i];A.push([x,y,1,0,0,0,-u*x,-u*y]);b.push(u);A.push([0,0,0,x,y,1,-v*x,-v*y]);b.push(v)}const h=solve8(A,b);return[...h,1]}
+// Flattens the selected page to a straight rectangle
+// True width/height ratio of a rectangle photographed at an angle (Zhang & He whiteboard method)
+function pageAspect(q,u0,v0){
+  const P=p=>[p[0],p[1],1],cr=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],dt=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const m1=P(q[0]),m2=P(q[1]),m3=P(q[3]),m4=P(q[2]);
+  const k2=dt(cr(m1,m4),m3)/dt(cr(m2,m4),m3),k3=dt(cr(m1,m4),m2)/dt(cr(m3,m4),m2);
+  const n2=m2.map((v,i)=>k2*v-m1[i]),n3=m3.map((v,i)=>k3*v-m1[i]);
+  const f2=-((n2[0]*n3[0]-(n2[0]*n3[2]+n2[2]*n3[0])*u0+n2[2]*n3[2]*u0*u0)+(n2[1]*n3[1]-(n2[1]*n3[2]+n2[2]*n3[1])*v0+n2[2]*n3[2]*v0*v0))/(n2[2]*n3[2]);
+  if(!(f2>0))return Math.sqrt((n2[0]**2+n2[1]**2)/(n3[0]**2+n3[1]**2));
+  const A=v=>{const x=v[0]-u0*v[2],y=v[1]-v0*v[2];return(x*x+y*y)/f2+v[2]*v[2]};
+  return Math.sqrt(A(n2)/A(n3));
+}
+function warpPage(img,quad){
+  const d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);let w=Math.max(d(quad[0],quad[1]),d(quad[3],quad[2])),h=Math.max(d(quad[0],quad[3]),d(quad[1],quad[2]));
+  const ar=pageAspect(quad,img.width/2,img.height/2);if(ar&&isFinite(ar)&&ar>0.2&&ar<5){const avgW=(d(quad[0],quad[1])+d(quad[3],quad[2]))/2,avgH=(d(quad[0],quad[3])+d(quad[1],quad[2]))/2,sz=Math.sqrt(avgW*avgH);w=sz*Math.sqrt(ar);h=sz/Math.sqrt(ar)}
+  const k=Math.min(1,2400/Math.max(w,h));w=Math.round(w*k);h=Math.round(h*k);
+  const H=homography([[0,0],[w,0],[w,h],[0,h]],quad);
+  const sx=img.getContext('2d').getImageData(0,0,img.width,img.height),s=sx.data,SW=img.width,SH=img.height;
+  const out=new ImageData(w,h),o=out.data;
+  for(let y=0;y<h;y++){for(let x=0;x<w;x++){const z=H[6]*x+H[7]*y+1,u=(H[0]*x+H[1]*y+H[2])/z,v=(H[3]*x+H[4]*y+H[5])/z;
+    const x0=Math.max(0,Math.min(SW-2,u|0)),y0=Math.max(0,Math.min(SH-2,v|0)),fx=Math.min(1,Math.max(0,u-x0)),fy=Math.min(1,Math.max(0,v-y0)),i=(y0*SW+x0)*4,j=(y*w+x)*4;
+    for(let c=0;c<3;c++){const a=s[i+c]+(s[i+4+c]-s[i+c])*fx,b2=s[i+SW*4+c]+(s[i+SW*4+4+c]-s[i+SW*4+c])*fx;o[j+c]=a+(b2-a)*fy}o[j+3]=255}}
+  return out;
+}
+// Evens out shadows and makes the paper white
+function enhance(id,mode){
+  const w=id.width,h=id.height,p=id.data;if(mode==='color')return id;
+  const g=new Float32Array(w*h);for(let i=0;i<w*h;i++)g[i]=0.299*p[i*4]+0.587*p[i*4+1]+0.114*p[i*4+2];
+  const f=8,sw=Math.ceil(w/f),sh=Math.ceil(h/f),sm=new Float32Array(sw*sh);
+  for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){let mx=0;for(let yy=y*f;yy<Math.min(h,y*f+f);yy++)for(let xx=x*f;xx<Math.min(w,x*f+f);xx++)mx=Math.max(mx,g[yy*w+xx]);sm[y*sw+x]=mx}
+  let dl=sm;for(let it=0;it<2;it++){const n=new Float32Array(sw*sh);for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){let mx=0;for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const yy=Math.min(sh-1,Math.max(0,y+dy)),xx=Math.min(sw-1,Math.max(0,x+dx));mx=Math.max(mx,dl[yy*sw+xx])}n[y*sw+x]=mx}dl=n}
+  const bg=boxBlur(dl,sw,sh,3);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const fx=Math.min(sw-1.001,x/f),fy=Math.min(sh-1.001,y/f),x0=fx|0,y0=fy|0,ax=fx-x0,ay=fy-y0;
+    const B=Math.max(40,(bg[y0*sw+x0]*(1-ax)+bg[y0*sw+x0+1]*ax)*(1-ay)+(bg[(y0+1)*sw+x0]*(1-ax)+bg[(y0+1)*sw+x0+1]*ax)*ay);
+    const i=(y*w+x)*4,r=255/B;
+    if(mode==='doc'){for(let c=0;c<3;c++){let v=p[i+c]*r;v=(v-35)*1.16;p[i+c]=v<0?0:v>255?255:v}}
+    else{let v=g[y*w+x]*r;v=(v-35)*1.16;if(mode==='bw')v=v>175?255:0;const q=v<0?0:v>255?255:v;p[i]=p[i+1]=p[i+2]=q}
+  }
+  return id;
+}
+function scanEditor(){
+  const img=SCAN.img;
+  openModal(`<h2>Scan page ${SCAN.pages.length+1}</h2>
+    <p class="muted" style="margin:0 0 6px">${SCAN.auto?'Page edges found automatically. Drag the corners to adjust.':'Drag the four corners to the edges of the page.'}</p>
+    <div id="scWrap" style="position:relative;touch-action:none;user-select:none"><canvas id="scCv" style="width:100%;display:block;border-radius:8px;background:#111"></canvas></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="scRot">⟳ Rotate</button><button class="btn" id="scAuto">Find edges</button><button class="btn" id="scFull">Whole picture</button></div>
+    <label class="f">Look</label><div class="row" id="scFilt">${[['doc','Clean scan'],['gray','Grayscale'],['bw','Black & white'],['color','Original color']].map(([k,l])=>`<button class="chip ${SCAN.filter===k?'on':''}" data-sf="${k}">${l}</button>`).join('')}</div>
+    <div class="row" style="margin-top:12px"><button class="btn pri grow" id="scKeep">✓ Keep this page</button><button class="btn" id="scRetake">Retake</button><button class="btn" id="scCancel">Cancel</button></div>`);
+  $('#sheet').style.maxWidth='900px';
+  const cv=$('#scCv'),ctx=cv.getContext('2d');
+  const draw=()=>{const im=SCAN.img;const maxH=Math.round(window.innerHeight*0.55),k=Math.min(1,maxH/im.height*(im.width/Math.min(im.width,860)));
+    cv.width=Math.min(im.width,1200);cv.height=Math.round(im.height*cv.width/im.width);const s=cv.width/im.width;
+    cv.style.maxHeight=maxH+'px';cv.style.objectFit='contain';
+    ctx.drawImage(im,0,0,cv.width,cv.height);const q=SCAN.quad.map(p=>[p[0]*s,p[1]*s]);
+    ctx.fillStyle='rgba(0,0,0,.45)';ctx.beginPath();ctx.rect(0,0,cv.width,cv.height);ctx.moveTo(q[0][0],q[0][1]);for(let i=3;i>=0;i--)ctx.lineTo(q[i][0],q[i][1]);ctx.closePath();ctx.fill('evenodd');
+    ctx.strokeStyle='#e2a53a';ctx.lineWidth=Math.max(2,cv.width/300);ctx.beginPath();q.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();ctx.stroke();
+    const R=Math.max(10,cv.width/45);q.forEach(p=>{ctx.beginPath();ctx.arc(p[0],p[1],R,0,7);ctx.fillStyle='rgba(226,165,58,.35)';ctx.fill();ctx.lineWidth=3;ctx.stroke()})};
+  draw();
+  let drag=-1;const toImg=e=>{const r=cv.getBoundingClientRect(),dw=r.width,dh=r.height,ar=cv.width/cv.height;let w=dw,h=dw/ar;if(h>dh){h=dh;w=dh*ar}const ox=(dw-w)/2,oy=(dh-h)/2;return[(e.clientX-r.left-ox)/w*SCAN.img.width,(e.clientY-r.top-oy)/h*SCAN.img.height]};
+  cv.onpointerdown=e=>{const p=toImg(e);let bi=-1,bd=1e9;SCAN.quad.forEach((q,i)=>{const dd=Math.hypot(q[0]-p[0],q[1]-p[1]);if(dd<bd){bd=dd;bi=i}});if(bd<SCAN.img.width*0.12){drag=bi;cv.setPointerCapture(e.pointerId)}};
+  cv.onpointermove=e=>{if(drag<0)return;const p=toImg(e);SCAN.quad[drag]=[Math.max(0,Math.min(SCAN.img.width,p[0])),Math.max(0,Math.min(SCAN.img.height,p[1]))];draw()};
+  cv.onpointerup=cv.onpointercancel=()=>{drag=-1};
+  $('#scRot').onclick=()=>{const im=SCAN.img,c=document.createElement('canvas');c.width=im.height;c.height=im.width;const x=c.getContext('2d');x.translate(c.width,0);x.rotate(Math.PI/2);x.drawImage(im,0,0);
+    SCAN.quad=SCAN.quad.map(([px,py])=>[im.height-py,px]);SCAN.quad=[SCAN.quad[3],SCAN.quad[0],SCAN.quad[1],SCAN.quad[2]];SCAN.img=c;draw()};
+  $('#scAuto').onclick=()=>{const q=detectQuad(SCAN.img);if(q){SCAN.quad=q;draw()}else toast('Couldn\'t find the page edges – drag the corners instead')};
+  $('#scFull').onclick=()=>{const im=SCAN.img;SCAN.quad=[[0,0],[im.width,0],[im.width,im.height],[0,im.height]];draw()};
+  document.querySelectorAll('[data-sf]').forEach(b=>b.onclick=()=>{SCAN.filter=b.dataset.sf;document.querySelectorAll('[data-sf]').forEach(x=>x.classList.toggle('on',x===b))});
+  $('#scRetake').onclick=()=>pick('#inScan');
+  $('#scCancel').onclick=()=>{if(!SCAN.pages.length||confirm(`Discard ${SCAN.pages.length} scanned page(s)?`)){SCAN.pages=[];closeModal()}else scanSummary()};
+  $('#scKeep').onclick=async()=>{const b=$('#scKeep');b.disabled=true;b.textContent='Processing…';await new Promise(r=>setTimeout(r,30));
+    try{const id=enhance(warpPage(SCAN.img,SCAN.quad),SCAN.filter);const c=document.createElement('canvas');c.width=id.width;c.height=id.height;c.getContext('2d').putImageData(id,0,0);
+      const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',SCAN.filter==='bw'?0.8:0.85));
+      const t=document.createElement('canvas');const tk=320/Math.max(c.width,c.height);t.width=Math.round(c.width*tk);t.height=Math.round(c.height*tk);t.getContext('2d').drawImage(c,0,0,t.width,t.height);
+      const thumb=await new Promise(r=>t.toBlob(r,'image/jpeg',0.8));
+      SCAN.pages.push({blob,w:c.width,h:c.height,thumb,url:URL.createObjectURL(thumb)});SCAN.img=null;scanSummary()}
+    catch(e){alert('Could not process this page: '+((e&&e.message)||e));b.disabled=false;b.textContent='✓ Keep this page'}};
+}
+function scanSummary(){
+  openModal(`<h2>Scanned document</h2><p class="muted">${SCAN.pages.length} page${SCAN.pages.length===1?'':'s'} · saved as one PDF in 📁 ${esc((S.p.folders.find(f=>f.id===S.folder)||{}).name||'')}</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">${SCAN.pages.map((p,i)=>`<div style="position:relative;width:110px"><img src="${p.url}" style="width:110px;height:140px;object-fit:contain;background:#eee;border-radius:6px;border:1px solid var(--line)"><button class="btn danger" data-sd="${i}" style="position:absolute;top:2px;right:2px;min-height:28px;padding:2px 8px">✕</button><div class="muted" style="text-align:center">Page ${i+1}</div></div>`).join('')}</div>
+    <div class="row" style="margin-top:12px"><button class="btn" id="scMore">📄 Scan another page</button><button class="btn pri grow" id="scSave" ${SCAN.pages.length?'':'disabled'}>Save PDF</button><button class="btn" id="scCancel2">Cancel</button></div>`);
+  $('#sheet').style.maxWidth='900px';
+  document.querySelectorAll('[data-sd]').forEach(b=>b.onclick=()=>{const i=+b.dataset.sd;URL.revokeObjectURL(SCAN.pages[i].url);SCAN.pages.splice(i,1);scanSummary()});
+  $('#scMore').onclick=()=>pick('#inScan');
+  $('#scCancel2').onclick=()=>{if(confirm(`Discard ${SCAN.pages.length} scanned page(s)?`)){SCAN.pages=[];closeModal()}};
+  $('#scSave').onclick=async()=>{$('#scSave').disabled=true;$('#scSave').textContent='Saving…';
+    try{const pdf=await makePdf(SCAN.pages),n=SCAN.pages.length,thumb=SCAN.pages[0].thumb;SCAN.pages.forEach(p=>URL.revokeObjectURL(p.url));SCAN.pages=[];closeModal();
+      const added=await addFiles([new File([pdf],'scan.pdf',{type:'application/pdf',lastModified:Date.now()})],'scan');
+      if(added&&added[0]){added[0].thumb=thumb;added[0].pages=n;await DB.put('items',added[0]);const li=S.items.find(i=>i.id===added[0].id);if(li){li.thumb=thumb;li.pages=n}renderProject();if(S.p.promptNote!==false)editItem(added[0].id,true)}}
+    catch(e){alert('Could not save the PDF: '+((e&&e.message)||e))}};
+}
+async function makePdf(pages){
+  const enc=new TextEncoder(),parts=[],offs=[];let off=0;
+  const add=x=>{const b=typeof x==='string'?enc.encode(x):x;parts.push(b);off+=b.byteLength};
+  const n=pages.length,objs=2+n*3;
+  add('%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n');
+  const obj=(i,body)=>{offs[i]=off;add(`${i} 0 obj\n${body}\nendobj\n`)};
+  obj(1,'<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2,`<< /Type /Pages /Kids [${pages.map((_,i)=>`${3+i*3} 0 R`).join(' ')}] /Count ${n} >>`);
+  for(let i=0;i<n;i++){
+    const p=pages[i],jpg=new Uint8Array(await p.blob.arrayBuffer());
+    const pw=p.w<=p.h?612:+(612*p.w/p.h).toFixed(2),ph=p.w<=p.h?+(612*p.h/p.w).toFixed(2):612;
+    const po=3+i*3,co=po+1,io=po+2,cs=`q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+    obj(po,`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${io} 0 R >> >> /Contents ${co} 0 R >>`);
+    obj(co,`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+    offs[io]=off;add(`${io} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.byteLength} >>\nstream\n`);add(jpg);add('\nendstream\nendobj\n');
+  }
+  const xref=off;let x=`xref\n0 ${objs+1}\n0000000000 65535 f \n`;for(let i=1;i<=objs;i++)x+=String(offs[i]).padStart(10,'0')+' 00000 n \n';
+  add(x+`trailer\n<< /Size ${objs+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts,{type:'application/pdf'});
+}
+$('#inScan').onchange=e=>{const f=e.target.files[0];if(f)scanLoad(f)};
 
 /* ---------- rotation ---------- */
 async function rotateImage(blob,deg){
